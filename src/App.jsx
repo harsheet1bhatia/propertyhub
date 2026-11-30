@@ -1521,6 +1521,18 @@ function App() {
     alert('Restored successfully.')
   }
 
+  // Owner / super admin: undo one edit of a property (puts back the old values this edit changed).
+  const undoFromLog = async (entry) => {
+    if (!canManageAdmins) return
+    if (!window.confirm(`Undo this change on ${entry.entity_label}? The old values (rent, details, photos etc. that this edit changed) will be put back. Newer edits to the same fields will be overwritten.`)) return
+    const { error } = await supabase.rpc('undo_property_update', { p_log_id: entry.id })
+    if (error) return alert('Could not undo: ' + error.message)
+    setActivityLog(prev => prev.map(item => item.id === entry.id ? { ...item, restored_at: new Date().toISOString() } : item))
+    announceChange(liveSlug)
+    setRefreshTick(t => t + 1)
+    alert('Change undone.')
+  }
+
   /* ---------- Client-safe property sharing ---------- */
   const shareClientLink = async (propertyId = null) => {
     const slug = companyInfo?.slug || (isSuperAdmin ? companies.find(c => c.id === activeCompanyId)?.slug : '')
@@ -2193,6 +2205,11 @@ function App() {
                             entry.restored_at
                               ? <div style={{ fontSize: 13, marginTop: 6, color: '#1f6b3a', fontWeight: 700 }}>✅ Restored on {new Date(entry.restored_at).toLocaleString('en-IN')}</div>
                               : <button type="button" className="cancel-button" style={{ marginTop: 8 }} onClick={() => restoreFromLog(entry)}>↩ Restore</button>
+                          )}
+                          {entry.action === 'updated' && entry.entity === 'property' && entry.changes?.property_id && (
+                            entry.restored_at
+                              ? <div style={{ fontSize: 13, marginTop: 6, color: '#1f6b3a', fontWeight: 700 }}>✅ Undone on {new Date(entry.restored_at).toLocaleString('en-IN')}</div>
+                              : <button type="button" className="cancel-button" style={{ marginTop: 8 }} onClick={() => undoFromLog(entry)}>↩ Undo this change</button>
                           )}
                           {lines.map((line, i) => <div key={i} style={{ fontSize: 13, marginTop: 4 }}>{line}</div>)}
                         </div>
