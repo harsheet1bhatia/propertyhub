@@ -958,6 +958,7 @@ function App() {
   const [tourUploading, setTourUploading] = useState(false)
   const [admins, setAdmins] = useState([])
   const [adminEmail, setAdminEmail] = useState('')
+  const [isOwnerRole, setIsOwnerRole] = useState(false)
 
   // List controls
   const [filters, setFilters] = useState(emptyFilters)
@@ -982,6 +983,8 @@ function App() {
 
   const isAdmin = role === 'admin' || role === 'super_admin'
   const isSuperAdmin = role === 'super_admin'
+  // Only super admin and the company owner can add / hold / remove admins
+  const canManageAdmins = isSuperAdmin || isOwnerRole
   const activeCompanyId = isSuperAdmin ? selectedCompanyId : companyId
   const userId = session?.user?.id
 
@@ -1030,6 +1033,7 @@ function App() {
     if (!userId) {
       setRole(null)
       setCompanyId(null)
+      setIsOwnerRole(false)
       setRoleChecked(false)
       return
     }
@@ -1039,13 +1043,14 @@ function App() {
     if (cachedRole?.role) {
       setRole(cachedRole.role)
       setCompanyId(cachedRole.companyId || null)
+      setIsOwnerRole(Boolean(cachedRole.isOwner))
       setRoleChecked(true)
     }
 
     async function loadRole() {
       const { data, error } = await supabase
         .from('propertyhub_admins')
-        .select('role,company_id,is_active')
+        .select('role,company_id,is_active,is_owner')
         .eq('user_id', userId)
         .maybeSingle()
 
@@ -1055,8 +1060,9 @@ function App() {
       const nextRole = error || !data || data.is_active === false ? null : data.role
       setRole(nextRole)
       setCompanyId(data?.company_id || null)
+      setIsOwnerRole(Boolean(nextRole && data?.is_owner))
       setRoleChecked(true)
-      lsSet('ph_role_' + userId, nextRole ? { role: nextRole, companyId: data?.company_id || null } : null)
+      lsSet('ph_role_' + userId, nextRole ? { role: nextRole, companyId: data?.company_id || null, isOwner: Boolean(data?.is_owner) } : null)
     }
 
     loadRole()
@@ -1315,6 +1321,7 @@ function App() {
     cacheClear()
     setSession(null)
     setRole(null)
+    setIsOwnerRole(false)
     setRoleChecked(false)
     setProperties([])
     setActiveTab('All Properties')
@@ -1336,6 +1343,7 @@ function App() {
   const addAdmin = async (e) => {
     e.preventDefault()
 
+    if (!canManageAdmins) return alert('Only the owner can add admins.')
     const inviteEmail = adminEmail.trim()
     if (!inviteEmail) return
     const selectedCompany = isSuperAdmin
@@ -1411,7 +1419,7 @@ function App() {
   }
 
   const toggleAdminAccess = async (admin) => {
-    if (!isAdmin || admin.role === 'super_admin' || admin.user_id === userId || (admin.is_owner && !isSuperAdmin)) return
+    if (!canManageAdmins || admin.role === 'super_admin' || admin.user_id === userId || (admin.is_owner && !isSuperAdmin)) return
     const nextActive = admin.is_active === false
     const action = nextActive ? 'restore access for' : 'put on hold'
     if (!window.confirm(`Are you sure you want to ${action} ${admin.email}?`)) return
@@ -1425,7 +1433,7 @@ function App() {
   }
 
   const removeAdmin = async (admin) => {
-    if (!isAdmin || admin.role === 'super_admin' || admin.user_id === userId || (admin.is_owner && !isSuperAdmin)) return
+    if (!canManageAdmins || admin.role === 'super_admin' || admin.user_id === userId || (admin.is_owner && !isSuperAdmin)) return
     if (!window.confirm(`Are you sure you want to remove ${admin.email}?`)) return
 
     const { error } = await supabase
@@ -2105,6 +2113,17 @@ function App() {
                 <div className="settings-colour-row"><label>Brand / Accent Colour<input type="color" value={companySettings.theme_color} onChange={e => setCompanySettings(p => ({ ...p, theme_color: e.target.value }))} /><small>Buttons, highlights and brand elements</small></label><label>Accent Text Colour<input type="color" value={companySettings.text_color} onChange={e => setCompanySettings(p => ({ ...p, text_color: e.target.value }))} /><small>Text on accent surfaces</small></label></div>
                 <button className="add-button">Save Company Settings</button>
               </form>
+            </div>
+          ) : activeTab === 'Manage Admins' && isAdmin && !canManageAdmins ? (
+            <div className="property-section">
+              <div className="section-heading">
+                <div><h2>Manage Admins</h2><p>Admin management is restricted.</p></div>
+              </div>
+              <div className="tour-empty-state">
+                <div style={{ fontSize: 44, marginBottom: 10 }}>🔒</div>
+                <strong>Restricted</strong>
+                <p style={{ marginTop: 6 }}>Only the company owner can add or manage admins.</p>
+              </div>
             </div>
           ) : activeTab === 'Manage Admins' && isAdmin ? (
             <div className="property-section">
