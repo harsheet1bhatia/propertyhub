@@ -2040,7 +2040,7 @@ function App() {
   }
 
   // Admin app
-  const tabs = ['All Properties', 'Property Tours', 'Company Settings', ...(isSuperAdmin ? ['Manage Companies'] : []), 'Manage Admins']
+  const tabs = ['All Properties', 'Property Tours', 'Company Settings', ...(isSuperAdmin ? ['Manage Companies'] : []), ...(canManageAdmins ? ['Manage Admins'] : [])]
   const editingFolders = editingProperty
     ? getFolders({ media_urls: editingExistingMedia, media_sections: properties.find(p => p.rowId === editingOriginalId)?.media_sections || [] })
     : []
@@ -2114,18 +2114,7 @@ function App() {
                 <button className="add-button">Save Company Settings</button>
               </form>
             </div>
-          ) : activeTab === 'Manage Admins' && isAdmin && !canManageAdmins ? (
-            <div className="property-section">
-              <div className="section-heading">
-                <div><h2>Manage Admins</h2><p>Admin management is restricted.</p></div>
-              </div>
-              <div className="tour-empty-state">
-                <div style={{ fontSize: 44, marginBottom: 10 }}>🔒</div>
-                <strong>Restricted</strong>
-                <p style={{ marginTop: 6 }}>Only the company owner can add or manage admins.</p>
-              </div>
-            </div>
-          ) : activeTab === 'Manage Admins' && isAdmin ? (
+          ) : activeTab === 'Manage Admins' && canManageAdmins ? (
             <div className="property-section">
               <div className="section-heading">
                 <div><h2>Manage Admins</h2><p>{isSuperAdmin ? 'Admins are shown only for the selected company.' : 'Manage admin access for your company.'}</p></div>
@@ -2400,7 +2389,7 @@ function App() {
           { label: 'Settings', icon: 'settings', active: activeTab === 'Company Settings', onClick: () => setActiveTab('Company Settings') }
         ]}
         moreItems={[
-          { label: 'Manage Admins', onClick: () => setActiveTab('Manage Admins') },
+          ...(canManageAdmins ? [{ label: 'Manage Admins', onClick: () => setActiveTab('Manage Admins') }] : []),
           ...(isSuperAdmin ? [{ label: 'Manage Companies', onClick: () => setActiveTab('Manage Companies') }] : []),
           { label: 'Copy Public Link', onClick: sharePublicLink },
           { label: 'Logout', onClick: logout, danger: true }
