@@ -928,6 +928,32 @@ function PropertyToursPanel({ tours, isAdmin, onUpload, onDelete, onRename, uplo
 /* ---------------------------------------------------------------
    Main App
 ---------------------------------------------------------------- */
+/* ---------- Activity history (owner / super admin) ---------- */
+const FIELD_LABELS = {
+  property_number: 'Property number', sector: 'Sector', location: 'Location', property_type: 'Type',
+  rent: 'Rent', caretaker_name: 'Caretaker name', caretaker_phone: 'Caretaker phone', map_link: 'Map link', details: 'Details'
+}
+function describeActivity(entry) {
+  const c = entry.changes || {}
+  const lines = []
+  if (c.summary) lines.push(c.summary)
+  for (const [key, label] of Object.entries(FIELD_LABELS)) {
+    const item = c[key]
+    if (item && typeof item === 'object' && 'to' in item) {
+      const fmt = v => key === 'rent' ? formatRent(v) : (v === null || v === '' || v === undefined ? 'empty' : String(v))
+      lines.push(`${label}: ${fmt(item.from)} → ${fmt(item.to)}`)
+    }
+  }
+  if (c.rent_types) {
+    const f = list => (list || []).map(u => `${u.type} ${formatRent(u.rent)}`).join(' + ') || 'single type'
+    lines.push(`Types & rent: ${f(c.rent_types.from)} → ${f(c.rent_types.to)}`)
+  }
+  if (c.photos_added) lines.push(`🖼️ ${c.photos_added} photo/video file(s) added`)
+  if (c.photos_removed) lines.push(`🗑️ ${c.photos_removed} photo/video file(s) removed`)
+  if (c.folders_changed) lines.push('📁 Photo folders changed')
+  return lines
+}
+
 function App() {
   // Auth
   const [session, setSession] = useState(null)
@@ -959,6 +985,8 @@ function App() {
   const [admins, setAdmins] = useState([])
   const [adminEmail, setAdminEmail] = useState('')
   const [isOwnerRole, setIsOwnerRole] = useState(false)
+  const [activityLog, setActivityLog] = useState([])
+  const [activityLoading, setActivityLoading] = useState(false)
 
   // List controls
   const [filters, setFilters] = useState(emptyFilters)
@@ -1242,6 +1270,21 @@ function App() {
     loadAdmins()
     return () => { active = false }
   }, [isAdmin, activeCompanyId])
+
+  /* ---------- Load activity history (owner / super admin only) ---------- */
+  useEffect(() => {
+    if (activeTab !== 'Activity' || !canManageAdmins || !activeCompanyId) return undefined
+    let active = true
+    setActivityLoading(true)
+    supabase.from('activity_log').select('*').eq('company_id', activeCompanyId).order('created_at', { ascending: false }).limit(200)
+      .then(({ data, error }) => {
+        if (!active) return
+        setActivityLoading(false)
+        if (error) { console.error('Could not load activity:', error); return }
+        setActivityLog(data || [])
+      })
+    return () => { active = false }
+  }, [activeTab, activeCompanyId, canManageAdmins, refreshTick])
 
   useEffect(() => {
     if (!isSuperAdmin || !selectedCompanyId) return
@@ -2040,7 +2083,7 @@ function App() {
   }
 
   // Admin app
-  const tabs = ['All Properties', 'Property Tours', 'Company Settings', ...(isSuperAdmin ? ['Manage Companies'] : []), ...(canManageAdmins ? ['Manage Admins'] : [])]
+  const tabs = ['All Properties', 'Property Tours', 'Company Settings', ...(isSuperAdmin ? ['Manage Companies'] : []), ...(canManageAdmins ? ['Manage Admins', 'Activity'] : [])]
   const editingFolders = editingProperty
     ? getFolders({ media_urls: editingExistingMedia, media_sections: properties.find(p => p.rowId === editingOriginalId)?.media_sections || [] })
     : []
@@ -2113,6 +2156,33 @@ function App() {
                 <div className="settings-colour-row"><label>Brand / Accent Colour<input type="color" value={companySettings.theme_color} onChange={e => setCompanySettings(p => ({ ...p, theme_color: e.target.value }))} /><small>Buttons, highlights and brand elements</small></label><label>Accent Text Colour<input type="color" value={companySettings.text_color} onChange={e => setCompanySettings(p => ({ ...p, text_color: e.target.value }))} /><small>Text on accent surfaces</small></label></div>
                 <button className="add-button">Save Company Settings</button>
               </form>
+            </div>
+          ) : activeTab === 'Activity' && canManageAdmins ? (
+            <div className="property-section">
+              <div className="section-heading">
+                <div><h2>Activity History</h2><p>Latest changes made by admins in this company.</p></div>
+                <span className="count">{activityLog.length} entries</span>
+              </div>
+              {activityLoading && !activityLog.length ? <div className="tour-empty-state">Loading activity…</div>
+                : !activityLog.length ? <div className="tour-empty-state">No activity recorded yet.</div>
+                : (
+                  <div>
+                    {activityLog.map(entry => {
+                      const lines = describeActivity(entry)
+                      const icon = entry.action === 'deleted' ? '🗑️' : entry.action === 'created' ? '➕' : '✏️'
+                      return (
+                        <div key={entry.id} style={{ padding: '14px 0', borderBottom: '1px solid #ebe3d2' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                            <strong>{icon} {entry.action.charAt(0).toUpperCase() + entry.action.slice(1)} {entry.entity} {entry.entity_label}</strong>
+                            <small>{new Date(entry.created_at).toLocaleString('en-IN')}</small>
+                          </div>
+                          <div style={{ fontSize: 13, opacity: 0.75, marginTop: 4 }}>by {entry.actor_email || 'System'}</div>
+                          {lines.map((line, i) => <div key={i} style={{ fontSize: 13, marginTop: 4 }}>{line}</div>)}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
             </div>
           ) : activeTab === 'Manage Admins' && canManageAdmins ? (
             <div className="property-section">
@@ -2389,12 +2459,12 @@ function App() {
           { label: 'Settings', icon: 'settings', active: activeTab === 'Company Settings', onClick: () => setActiveTab('Company Settings') }
         ]}
         moreItems={[
-          ...(canManageAdmins ? [{ label: 'Manage Admins', onClick: () => setActiveTab('Manage Admins') }] : []),
+          ...(canManageAdmins ? [{ label: 'Manage Admins', onClick: () => setActiveTab('Manage Admins') }, { label: 'Activity', onClick: () => setActiveTab('Activity') }] : []),
           ...(isSuperAdmin ? [{ label: 'Manage Companies', onClick: () => setActiveTab('Manage Companies') }] : []),
           { label: 'Copy Public Link', onClick: sharePublicLink },
           { label: 'Logout', onClick: logout, danger: true }
         ]}
-        moreActive={activeTab === 'Manage Admins' || activeTab === 'Manage Companies'}
+        moreActive={activeTab === 'Manage Admins' || activeTab === 'Activity' || activeTab === 'Manage Companies'}
       />
       {detailsModal}
       {previewModal}
