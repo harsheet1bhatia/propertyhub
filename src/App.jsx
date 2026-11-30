@@ -1226,7 +1226,7 @@ function App() {
     async function loadAdmins() {
       const { data, error } = await supabase
         .from('propertyhub_admins')
-        .select('user_id,email,role,company_id,created_at,is_active')
+        .select('user_id,email,role,company_id,created_at,is_active,is_owner')
         .eq('company_id', activeCompanyId)
         .order('created_at', { ascending: true })
       if (!active) return
@@ -1325,7 +1325,7 @@ function App() {
     if (!isAdmin || !activeCompanyId) return
     const { data, error } = await supabase
       .from('propertyhub_admins')
-      .select('user_id,email,role,company_id,created_at,is_active')
+      .select('user_id,email,role,company_id,created_at,is_active,is_owner')
       .eq('company_id', activeCompanyId)
       .order('created_at', { ascending: true })
 
@@ -1411,7 +1411,7 @@ function App() {
   }
 
   const toggleAdminAccess = async (admin) => {
-    if (!isAdmin || admin.role === 'super_admin' || admin.user_id === userId) return
+    if (!isAdmin || admin.role === 'super_admin' || admin.user_id === userId || (admin.is_owner && !isSuperAdmin)) return
     const nextActive = admin.is_active === false
     const action = nextActive ? 'restore access for' : 'put on hold'
     if (!window.confirm(`Are you sure you want to ${action} ${admin.email}?`)) return
@@ -1425,7 +1425,7 @@ function App() {
   }
 
   const removeAdmin = async (admin) => {
-    if (!isAdmin || admin.role === 'super_admin' || admin.user_id === userId) return
+    if (!isAdmin || admin.role === 'super_admin' || admin.user_id === userId || (admin.is_owner && !isSuperAdmin)) return
     if (!window.confirm(`Are you sure you want to remove ${admin.email}?`)) return
 
     const { error } = await supabase
@@ -1438,6 +1438,24 @@ function App() {
 
     setAdmins(prev => prev.filter(item => item.user_id !== admin.user_id))
     alert('Admin removed successfully.')
+  }
+
+  // Super admin only: make one admin the company owner (owner cannot be held/removed by other admins).
+  const makeOwner = async (admin) => {
+    if (!isSuperAdmin || admin.is_owner) return
+    if (!window.confirm(`Make ${admin.email} the owner of this company? The current owner (if any) becomes a normal admin.`)) return
+    const { error: clearError } = await supabase.from('propertyhub_admins')
+      .update({ is_owner: false })
+      .eq('company_id', activeCompanyId)
+      .eq('is_owner', true)
+    if (clearError) return alert('Could not update owner: ' + clearError.message)
+    const { error } = await supabase.from('propertyhub_admins')
+      .update({ is_owner: true })
+      .eq('user_id', admin.user_id)
+      .eq('company_id', activeCompanyId)
+    if (error) return alert('Could not set owner: ' + error.message)
+    setAdmins(prev => prev.map(item => ({ ...item, is_owner: item.user_id === admin.user_id })))
+    alert('Owner updated.')
   }
 
   /* ---------- Client-safe property sharing ---------- */
@@ -2119,15 +2137,17 @@ function App() {
                     {admins.filter(admin => (admin.email || '').toLowerCase().includes(adminSearch.toLowerCase())).map(admin => (
                       <tr key={admin.user_id}>
                         <td>{admin.email}</td>
-                        <td>{admin.role}</td>
+                        <td>{admin.is_owner ? '👑 owner' : admin.role}</td>
                         <td><span className={`status-badge ${admin.is_active === false ? 'status-on-hold' : 'status-available'}`}>{admin.is_active === false ? 'On Hold' : 'Active'}</span></td>
                         <td>
                           {admin.role !== 'super_admin' && (
                             <div className="admin-actions">
-                              {admin.user_id !== userId && <>
+                              {admin.is_owner && !isSuperAdmin && <span className="status-badge status-available">🔒 Protected</span>}
+                              {admin.user_id !== userId && (!admin.is_owner || isSuperAdmin) && <>
                                 <button className="cancel-button" onClick={() => toggleAdminAccess(admin)}>{admin.is_active === false ? 'Restore' : 'Hold Access'}</button>
                                 <button className="cancel-button" onClick={() => removeAdmin(admin)}>Remove</button>
                               </>}
+                              {isSuperAdmin && !admin.is_owner && <button className="cancel-button" onClick={() => makeOwner(admin)}>Make Owner</button>}
                             </div>
                           )}
                         </td>
