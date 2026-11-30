@@ -1509,6 +1509,18 @@ function App() {
     alert('Owner updated.')
   }
 
+  // Owner / super admin: bring back a deleted property or tour from its saved copy in Activity.
+  const restoreFromLog = async (entry) => {
+    if (!canManageAdmins) return
+    if (!window.confirm(`Restore ${entry.entity} ${entry.entity_label}? It will come back with its details and photos.`)) return
+    const { error } = await supabase.rpc('restore_deleted_item', { p_log_id: entry.id })
+    if (error) return alert('Could not restore: ' + error.message)
+    setActivityLog(prev => prev.map(item => item.id === entry.id ? { ...item, restored_at: new Date().toISOString() } : item))
+    announceChange(liveSlug)
+    setRefreshTick(t => t + 1)
+    alert('Restored successfully.')
+  }
+
   /* ---------- Client-safe property sharing ---------- */
   const shareClientLink = async (propertyId = null) => {
     const slug = companyInfo?.slug || (isSuperAdmin ? companies.find(c => c.id === activeCompanyId)?.slug : '')
@@ -2177,6 +2189,11 @@ function App() {
                             <small>{new Date(entry.created_at).toLocaleString('en-IN')}</small>
                           </div>
                           <div style={{ fontSize: 13, opacity: 0.75, marginTop: 4 }}>by {entry.actor_email || 'System'}</div>
+                          {entry.action === 'deleted' && (entry.entity === 'property' || entry.entity === 'tour') && entry.changes?.snapshot && (
+                            entry.restored_at
+                              ? <div style={{ fontSize: 13, marginTop: 6, color: '#1f6b3a', fontWeight: 700 }}>✅ Restored on {new Date(entry.restored_at).toLocaleString('en-IN')}</div>
+                              : <button type="button" className="cancel-button" style={{ marginTop: 8 }} onClick={() => restoreFromLog(entry)}>↩ Restore</button>
+                          )}
                           {lines.map((line, i) => <div key={i} style={{ fontSize: 13, marginTop: 4 }}>{line}</div>)}
                         </div>
                       )
