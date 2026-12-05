@@ -2314,7 +2314,7 @@ function App() {
                 </div>
 
                 <div>
-                  <button className="cancel-button" onClick={backupAllNow}>Backup to Drive</button>
+                  {isSuperAdmin && <button className="cancel-button" onClick={backupAllNow}>Backup to Drive</button>}
                   <button className="cancel-button" onClick={sharePublicLink}>Copy Public Link</button>
                   <button className="add-button" onClick={openAddForm}>+ Add Property</button>
                 </div>
