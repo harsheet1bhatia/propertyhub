@@ -1,7 +1,11 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
 import './App.css'
 import { supabase } from './supabase'
-import { isShareReady, prepareShareItems, buildShareBatches, makeShareFile } from './fastShare'
+import { isShareReady, prepareShareItems, buildShareBatches, makeShareFile, downloadItems } from './fastShare'
+import ImagePreview, { videoPoster } from './ImagePreview'
+import { withUnit } from './unitShare'
+import { backupProperty, toBackupPayload } from './backup'
+import { useTabBrand } from './tabBrand'
 import { uploadToCloudinary } from './cloudinary'
 import { InstallButton, BottomNav, useLiveRefresh, announceChange, cacheGet, cacheSet, cacheClear, lsGet, lsSet, useBrand } from './pwa'
 
@@ -29,6 +33,7 @@ const companySlug = params.get('company') || 'fnf-properties'
 // Broker name shown on the client page ("Properties by ...")
 const clientBrokerName = (params.get('by') || '').trim()
 const clientDebug = params.get('debug') === '1'
+const clientUnit = (params.get('unit') || '').trim()
 
 function isVideo(url) {
   return /video\/upload/i.test(url) || /\.(mp4|mov|webm)(\?|$)/i.test(url)
@@ -159,6 +164,12 @@ function getFolders(property) {
 
 // Client-share RPC rows -> same shape getFolders() expects
 function normalizeShared(row) {
+  return applyClientUnit(normalizeSharedRaw(row))
+}
+function applyClientUnit(p) {
+  return clientUnit && getUnits(p).length > 1 ? withUnit(p, clientUnit) : p
+}
+function normalizeSharedRaw(row) {
   const special = Array.isArray(row.special_videos) ? row.special_videos : []
   return {
     ...row,
@@ -312,40 +323,59 @@ function Pagination({ currentPage, totalPages, setCurrentPage, itemsPerPage, set
   )
 }
 
+function UnitChips({ units, value, onChange }) {
+  return (
+    <div className="unit-pick">
+      <small>Copy / share details for:</small>
+      {['All', ...units.map(u => u.type)].map(t => (
+        <button type="button" key={t} className={`unit-chip ${value === t ? 'on' : ''}`} onClick={() => onChange(t)}>
+          {t === 'All' ? (units.length > 2 ? 'All' : 'Both') : t}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function PublicCard({ property, onView, onShareClient }) {
+  const [unitSel, setUnitSel] = useState('All')
+  const unitList = getUnits(property)
+  const view = withUnit(property, unitSel)
+  const allPhotos = (property.media_urls || []).filter(url => !isVideo(url))
+  const photos = allPhotos.slice(0, 4)
+  return (
+    <article className="public-property-card">
+      <button className={`property-photo-collage collage-count-${photos.length}`} onClick={() => onView(property)} aria-label={`Open property ${property.id} photos`}>
+        {photos.length ? photos.map((url, index) => (
+          <span className="collage-photo" key={`${url}-${index}`}>
+            <img src={thumb(url, 500)} alt={`Property ${property.id} photo ${index + 1}`} loading="lazy" decoding="async" />
+            {index === 3 && allPhotos.length > 4 && <b>+{allPhotos.length - 4}</b>}
+          </span>
+        )) : <span className="collage-empty">No photos available</span>}
+      </button>
+      <div className="public-property-card-content">
+        <div className="public-property-card-title">
+          <div><small>{property.sector || 'Property'}</small><h3>#{property.id} · {typeLabel(view)}</h3></div>
+          <strong>{cardRent(view)}<small>/ month</small></strong>
+        </div>
+        {unitList.length > 1 && <UnitChips units={unitList} value={unitSel} onChange={setUnitSel} />}
+        <p>{property.location || 'Location not added'}</p>
+        <div className="public-card-actions">
+          <button className="add-button" onClick={() => onView(property)}>View Property</button>
+          <button className="cancel-button" onClick={() => copyPropertyText(view)}>Copy Details</button>
+          <button type="button" className="client-share-button client-share-property-button" onClick={() => onShareClient?.(property.rowId, unitSel === 'All' ? null : unitSel)} disabled={!property.rowId} title={!property.rowId ? 'Property ID is not available yet' : 'Create a private client link'}>Share Property with Client</button>
+        </div>
+        {property.phone && <a className="public-call-link" href={phoneHref(property.phone)}>Call Caretaker · {property.phone}</a>}
+      </div>
+    </article>
+  )
+}
+
 function PropertyTable({ rows, onView, onEdit, onDuplicate, onShareClient, publicView, loadingList }) {
   const emptyText = loadingList ? 'Loading properties…' : 'No properties found.'
   if (publicView) {
     return (
       <div className="property-mobile-cards public-property-grid">
-        {rows.map(property => {
-          const allPhotos = (property.media_urls || []).filter(url => !isVideo(url))
-          const photos = allPhotos.slice(0, 4)
-          return (
-            <article className="public-property-card" key={`public-${property.rowId || `${property.id}-${property.sector}-${property.location}`}`}>
-              <button className={`property-photo-collage collage-count-${photos.length}`} onClick={() => onView(property)} aria-label={`Open property ${property.id} photos`}>
-                {photos.length ? photos.map((url, index) => (
-                  <span className="collage-photo" key={`${url}-${index}`}>
-                    <img src={thumb(url, 500)} alt={`Property ${property.id} photo ${index + 1}`} loading="lazy" decoding="async" />
-                    {index === 3 && allPhotos.length > 4 && <b>+{allPhotos.length - 4}</b>}
-                  </span>
-                )) : <span className="collage-empty">No photos available</span>}
-              </button>
-              <div className="public-property-card-content">
-                <div className="public-property-card-title">
-                  <div><small>{property.sector || 'Property'}</small><h3>#{property.id} · {typeLabel(property)}</h3></div>
-                  <strong>{cardRent(property)}<small>/ month</small></strong>
-                </div>
-                <p>{property.location || 'Location not added'}</p>
-                <div className="public-card-actions">
-                  <button className="add-button" onClick={() => onView(property)}>View Property</button>
-                  <button className="cancel-button" onClick={() => copyPropertyText(property)}>Copy Details</button>
-                  <button type="button" className="client-share-button client-share-property-button" onClick={() => onShareClient?.(property.rowId)} disabled={!property.rowId} title={!property.rowId ? 'Property ID is not available yet' : 'Create a private client link'}>Share Property with Client</button>
-                </div>
-                {property.phone && <a className="public-call-link" href={phoneHref(property.phone)}>Call Caretaker · {property.phone}</a>}
-              </div>
-            </article>
-          )
-        })}
+        {rows.map(property => <PublicCard key={property.rowId || `${property.id}-${property.sector}-${property.location}`} property={property} onView={onView} onShareClient={onShareClient} />)}
         {!rows.length && <p className="public-empty-state">{emptyText}</p>}
       </div>
     )
@@ -411,7 +441,7 @@ function ClientShareCollection({ properties: allProperties }) {
   const activeFolder = folders.find(folder => folder.id === openFolder) || null
   const showFolderOverview = folders.length > 1 && !activeFolder
   const visibleMedia = activeFolder ? activeFolder.items : folders.flatMap(folder => folder.items)
-  const photoList = visibleMedia.filter(item => !isVideo(item.url))
+  const photoList = visibleMedia
 
   const openProperty = property => { setSelectedProperty(property); setOpenFolder(null) }
   const closeProperty = () => { setSelectedProperty(null); setOpenFolder(null) }
@@ -485,10 +515,13 @@ function DetailsModal({
   const [openFolder, setOpenFolder] = useState(null)
   const [selectMode, setSelectMode] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [ready, setReady] = useState(null)
   const [notice, setNotice] = useState('')
   const [textPending, setTextPending] = useState(false)
-  const copyPropertyDetails = () => copyPropertyText(property)
+  const [unitSel, setUnitSel] = useState('All')
+  const unitList = getUnits(property)
+  // only the chosen type (e.g. 1RK) goes into copied text / share caption
+  const shareProp = useMemo(() => withUnit(property, unitSel), [property, unitSel])
+  const copyPropertyDetails = () => copyPropertyText(shareProp)
 
   const currentFolder = folders.find(f => f.id === openFolder) || (folders.length === 1 ? folders[0] : null)
   const showOverview = folders.length > 1 && !currentFolder
@@ -498,22 +531,14 @@ function DetailsModal({
   const actionItems = selectedVisible.length ? visibleItems.filter(i => selectedVisible.includes(i.url)) : visibleItems
   const sig = actionItems.map(i => i.url).join('|')
   const countLabel = selectedVisible.length ? `Selected (${actionItems.length})` : `All (${actionItems.length})`
-  const readyNow = ready && ready.sig === sig
   const canShare = typeof navigator !== 'undefined' && !!navigator.share && !!navigator.canShare
   const totalFiles = (property.media_urls || []).length
+  const allSelected = visibleItems.length > 0 && selectedVisible.length === visibleItems.length
 
-  const openFolderById = (id) => { setOpenFolder(id); setSelectMode(false); setSelectedMedia([]); setReady(null); setNotice(''); setTextPending(false) }
-  const toggleSelectMode = () => { setSelectMode(v => !v); setSelectedMedia([]); setReady(null) }
+  const openFolderById = (id) => { setOpenFolder(id); setSelectMode(false); setSelectedMedia([]); setNotice(''); setTextPending(false) }
+  const toggleSelectMode = () => { setSelectMode(v => !v); setSelectedMedia([]) }
+  const toggleOne = (url) => setSelectedMedia(prev => prev.includes(url) ? prev.filter(x => x !== url) : [...prev, url])
 
-  const handleDownload = async () => {
-    if (!actionItems.length || busy) return
-    setBusy(true)
-    setNotice('')
-    await downloadFiles(actionItems, property.id, setNotice)
-    setBusy(false)
-  }
-
-  // ---------- Sharing (fast: small copies, parallel download, cached) ----------
   const sharingRef = useRef(false)
   const [preparedTick, setPreparedTick] = useState(0)
   const [batchNo, setBatchNo] = useState(0)
@@ -524,13 +549,32 @@ function DetailsModal({
 
   useEffect(() => { setBatchNo(0) }, [sig])
 
-  // Start getting the files ready the moment a folder is open, so Share is instant.
+  // Start getting the files ready the moment a folder is open, so Share / Download are instant.
   useEffect(() => {
-    if (!canShare || showOverview || !actionItems.length) return undefined
+    if (showOverview || !actionItems.length) return undefined
     let cancelled = false
     prepareShareItems(actionItems, () => { if (!cancelled) setPreparedTick(n => n + 1) })
     return () => { cancelled = true }
-  }, [sig, showOverview, canShare])
+  }, [sig, showOverview])
+
+  // ---------- ONE-click download (single file, or one ZIP) ----------
+  const handleDownload = async () => {
+    if (!actionItems.length || busy) return
+    setBusy(true)
+    setNotice('')
+    try {
+      const r = await downloadItems(actionItems, property.id, currentFolder?.title || '', setNotice, () => setPreparedTick(n => n + 1))
+      setNotice(!r.saved ? 'Could not load these files. Please try again.'
+        : r.skipped ? `${r.saved} file(s) saved. ${r.skipped} could not be loaded.`
+        : r.zipped ? `Done. ${r.saved} files saved as one ZIP (see Downloads / Files app).`
+        : 'Downloaded. See Downloads / Files app.')
+    } catch (error) {
+      console.error('Download failed:', error)
+      setNotice('Download failed. Please try again.')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const finishShare = (skippedCount) => {
     setBatchNo(0)
@@ -544,11 +588,10 @@ function DetailsModal({
       return false
     }
     try {
-      await navigator.share(onIOSDevice ? { files, ...shareInfo(property) } : { files })
+      await navigator.share(onIOSDevice ? { files, ...shareInfo(shareProp) } : { files })
       return true
     } catch (error) {
       if (error?.name === 'AbortError') return false
-      // phone wanted a fresh tap after the wait: files are ready now, next tap shares instantly
       setNotice(error?.name === 'NotAllowedError' ? 'Ready. Tap Share again.' : 'Could not open share. Please tap Share again, or use Download.')
       return false
     }
@@ -556,7 +599,7 @@ function DetailsModal({
 
   const handleShareText = async () => {
     try {
-      await navigator.share(shareInfo(property))
+      await navigator.share(shareInfo(shareProp))
       setTextPending(false)
       setNotice('')
     } catch (error) {
@@ -601,8 +644,8 @@ function DetailsModal({
         </div>
 
         <div className="details-grid">
-          <div><small>Monthly Rent</small><strong>{getUnits(property).length > 1
-            ? getUnits(property).map((u, i) => <span key={i} style={{ display: 'block' }}>{u.type} · {formatRent(u.rent)}</span>)
+          <div><small>Monthly Rent</small><strong>{unitList.length > 1
+            ? unitList.map((u, i) => <span key={i} style={{ display: 'block' }}>{u.type} · {formatRent(u.rent)}</span>)
             : formatRent(property.rent)}</strong></div>
           <div><small>Caretaker</small><strong>{property.caretaker || 'Not added'}</strong></div>
           <div><small>Phone</small><strong>{property.phone ? <a href={phoneHref(property.phone)}>{property.phone} · Call</a> : 'Not added'}</strong></div>
@@ -610,6 +653,8 @@ function DetailsModal({
 
         {property.location && <p className="detail-line"><strong>Address:</strong> {property.location}</p>}
         {property.details && <p className="detail-line"><strong>Details:</strong> {property.details}</p>}
+
+        {unitList.length > 1 && <UnitChips units={unitList} value={unitSel} onChange={setUnitSel} />}
 
         <div className="gallery-heading">
           <div>
@@ -628,13 +673,13 @@ function DetailsModal({
             )}
             {selectMode && !showOverview && (
               <>
-                <button className="cancel-button" onClick={() => setSelectedMedia(selectedVisible.length === visibleItems.length ? [] : visibleItems.map(i => i.url))}>
-                  Select All / None
+                <button className="cancel-button" onClick={() => setSelectedMedia(allSelected ? [] : visibleItems.map(i => i.url))}>
+                  {allSelected ? 'Clear All' : 'Select All'}
                 </button>
                 <span>{selectedVisible.length} selected</span>
               </>
             )}
-            <button className="add-button" onClick={handleDownload} disabled={busy}>⬇ Download {countLabel}</button>
+            <button className="add-button" onClick={handleDownload} disabled={busy}>⬇ Download {countLabel}{actionItems.length > 1 ? ' · ZIP' : ''}</button>
             {canShare && (
               <button className="add-button" onClick={handleShare} disabled={busy}>
                 {shareLabel}
@@ -666,36 +711,30 @@ function DetailsModal({
           </div>
         ) : (
           <div className="media-gallery">
-            {visibleItems.map(item => {
+            {visibleItems.map((item, idx) => {
               const checked = selectedMedia.includes(item.url)
-              const photoItems = visibleItems.filter(i => !isVideo(i.url))
+              const vid = isVideo(item.url)
+              const poster = vid ? videoPoster(item.url) : null
+              const openViewer = () => onPreview(
+                visibleItems.map(i => ({ url: i.url, propertyId: property.id, label: i.label, folder: i.folder })),
+                idx
+              )
               return (
                 <div className={`gallery-item ${selectMode && checked ? 'is-selected' : ''}`} key={item.url}>
-                  {selectMode && (
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => setSelectedMedia(prev => prev.includes(item.url) ? prev.filter(x => x !== item.url) : [...prev, item.url])}
-                      />
-                      Select
-                    </label>
-                  )}
-
-                  {isVideo(item.url)
-                    ? <video src={item.url} controls preload="metadata" />
-                    : (
-                      <button
-                        className="gallery-image-button"
-                        onClick={() => onPreview(
-                          photoItems.map(i => ({ url: i.url, propertyId: property.id, label: i.label, folder: i.folder })),
-                          photoItems.findIndex(i => i.url === item.url)
-                        )}
-                      >
-                        <img src={thumb(item.url, 420)} alt={item.label || 'Property photo'} loading="lazy" decoding="async" />
-                        <span>View photo</span>
-                      </button>
-                    )}
+                  <button
+                    type="button"
+                    className="gallery-image-button"
+                    onClick={selectMode ? () => toggleOne(item.url) : openViewer}
+                    aria-pressed={selectMode ? checked : undefined}
+                  >
+                    {vid
+                      ? (poster ? <img src={poster} alt={item.label || 'Property video'} loading="lazy" decoding="async" /> : <span className="gallery-video-fallback" />)
+                      : <img src={thumb(item.url, 420)} alt={item.label || 'Property photo'} loading="lazy" decoding="async" />}
+                    {vid && <i className="gallery-play">▶</i>}
+                    {selectMode
+                      ? <span className={`select-badge ${checked ? 'on' : ''}`}>{checked ? '✓' : ''}</span>
+                      : <span>{vid ? 'Play video' : 'View photo'}</span>}
+                  </button>
 
                   {item.label && <p className="media-caption">{item.label}</p>}
 
@@ -725,7 +764,7 @@ function DetailsModal({
         )}
 
         <div className="details-actions">
-          <button className="add-button" onClick={copyPropertyDetails}>Copy Details</button>
+          <button className="add-button" onClick={copyPropertyDetails}>Copy Details{unitList.length > 1 && unitSel !== 'All' ? ` (${unitSel})` : ''}</button>
 
           {isAdmin && (
             <>
@@ -742,44 +781,6 @@ function DetailsModal({
           <button className="cancel-button" onClick={onClose}>Close</button>
         </div>
       </div>
-    </div>
-  )
-}
-
-function ImagePreview({ images, initialIndex = 0, onClose }) {
-  const [index, setIndex] = useState(initialIndex)
-  const touchStartX = useState(null)
-  const current = images[index]
-  const move = (direction) => setIndex(prev => Math.max(0, Math.min(images.length - 1, prev + direction)))
-  const handleTouchStart = (event) => { touchStartX[1](event.touches?.[0]?.clientX ?? null) }
-  const handleTouchEnd = (event) => {
-    if (touchStartX[0] == null) return
-    const endX = event.changedTouches?.[0]?.clientX
-    const delta = typeof endX === 'number' ? endX - touchStartX[0] : 0
-    if (Math.abs(delta) >= 35) move(delta < 0 ? 1 : -1)
-    touchStartX[1](null)
-  }
-  useEffect(() => {
-    const onKey = (event) => {
-      if (event.key === 'Escape') onClose()
-      if (event.key === 'ArrowRight') move(1)
-      if (event.key === 'ArrowLeft') move(-1)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [images.length])
-
-  if (!current) return null
-  const caption = [current.propertyId ? `Property #${current.propertyId}` : '', current.folder && current.folder !== 'Photos & Videos' ? current.folder : '', current.label].filter(Boolean).join(' · ')
-  return (
-    <div className="image-preview-overlay" onClick={onClose} onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
-      <button className="preview-close" onClick={onClose}>×</button>
-      <button className="preview-nav preview-prev" onClick={e => { e.stopPropagation(); move(-1) }} disabled={index === 0}>‹</button>
-      <div className="preview-content" onClick={e => e.stopPropagation()} onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
-        <img src={thumb(current.url, 1600)} alt={`Property photo ${index + 1}`} />
-        <p>{caption} · {index + 1} / {images.length}</p>
-      </div>
-      <button className="preview-nav preview-next" onClick={e => { e.stopPropagation(); move(1) }} disabled={index === images.length - 1}>›</button>
     </div>
   )
 }
@@ -804,7 +805,17 @@ function PropertyToursPanel({ tours, isAdmin, onUpload, onDelete, onRename, uplo
     setRenaming(false)
     if (ok) setRenameId(null)
   }
-  const filteredTours = tours.filter(tour => `${tour.property_number || ''} ${tour.sector || ''}`.toLowerCase().includes(tourSearch.trim().toLowerCase()))
+  const [tourSort, setTourSort] = useState('newest')
+  const filteredTours = useMemo(() => {
+    const q = tourSearch.trim().toLowerCase()
+    const list = tours.filter(tour => `${tour.property_number || ''} ${tour.sector || ''}`.toLowerCase().includes(q))
+    const num = { numeric: true, sensitivity: 'base' }
+    if (tourSort === 'sector') {
+      return [...list].sort((a, b) => String(a.sector || '').localeCompare(String(b.sector || ''), undefined, num) || String(a.property_number || '').localeCompare(String(b.property_number || ''), undefined, num))
+    }
+    // newest first (if the list has no dates it keeps its saved order, which is already newest first)
+    return [...list].sort((a, b) => (a.created_at && b.created_at) ? String(b.created_at).localeCompare(String(a.created_at)) : 0)
+  }, [tours, tourSearch, tourSort])
 
   const downloadOne = async (url, propertyNumber, index) => {
     try {
@@ -871,8 +882,13 @@ function PropertyToursPanel({ tours, isAdmin, onUpload, onDelete, onRename, uplo
         <span className="count">{tours.length} property tours</span>
       </div>
 
-      <div className="tour-search-wrap">
+      <div className="tour-search-wrap tour-filter-row">
         <input className="tour-search-input" type="search" value={tourSearch} onChange={e => setTourSearch(e.target.value)} placeholder="Search by sector or property number..." aria-label="Search tours by sector or property number" />
+        <select value={tourSort} onChange={e => setTourSort(e.target.value)} aria-label="Sort tours">
+          <option value="newest">Newly uploaded first</option>
+          <option value="sector">Sector (A-Z)</option>
+        </select>
+        <button type="button" className="cancel-button" onClick={() => { setTourSearch(''); setTourSort('newest') }}>Reset</button>
       </div>
 
       {isAdmin && (
@@ -1036,6 +1052,7 @@ function App() {
   })
   // Installed app name + logo = this company's name + logo
   useBrand(isPublic ? { ...(companyInfo || {}), slug: companyInfo?.slug || companySlug } : (isSuperAdmin ? null : companyInfo), isPublic ? 'viewer' : 'admin')
+  useTabBrand(isPublic ? companyInfo : (isSuperAdmin ? companies.find(c => c.id === activeCompanyId) : companyInfo), isPublic ? '' : ' Admin')
 
   /* ---------- Auth session ---------- */
   useEffect(() => {
@@ -1534,7 +1551,7 @@ function App() {
   }
 
   /* ---------- Client-safe property sharing ---------- */
-  const shareClientLink = async (propertyId = null) => {
+  const shareClientLink = async (propertyId = null, unitType = null) => {
     const slug = companyInfo?.slug || (isSuperAdmin ? companies.find(c => c.id === activeCompanyId)?.slug : '')
     if (!slug) return alert('Company link is not ready. Please refresh and try again.')
     try {
@@ -1548,7 +1565,7 @@ function App() {
       })
       if (error) throw error
       if (!token) throw new Error('No share token was returned.')
-      const link = `${window.location.origin}/?client=${encodeURIComponent(token)}&by=${encodeURIComponent(displayName)}`
+      const link = `${window.location.origin}/?client=${encodeURIComponent(token)}&by=${encodeURIComponent(displayName)}${unitType ? '&unit=' + encodeURIComponent(unitType) : ''}`
       if (navigator.share) {
         try {
           await navigator.share({ title: propertyId ? 'Property Details' : 'Available Properties', text: 'View property photos, videos, sector and rent.', url: link })
@@ -1570,6 +1587,19 @@ function App() {
   }
 
   /* ---------- Property form ---------- */
+  const backupCompanyName = () => ((isSuperAdmin ? companies.find(c => c.id === activeCompanyId)?.name : companyInfo?.name) || '')
+  const backupAllNow = async () => {
+    if (!import.meta.env.VITE_BACKUP_URL) return alert('Backup is not set up yet. Add VITE_BACKUP_URL and VITE_BACKUP_KEY (see README-v8).')
+    if (!properties.length) return alert('No properties to back up.')
+    if (!window.confirm('Send all ' + properties.length + ' properties to Google Drive + Google Sheet? It runs in the background and can take several minutes. You can press it again safely, files already saved are skipped.')) return
+    const list = [...properties]
+    for (let i = 0; i < list.length; i += 4) {
+      backupProperty({ action: 'update', company: backupCompanyName(), admin: session?.user?.email, properties: list.slice(i, i + 4).map(toBackupPayload) })
+      await new Promise(resolve => setTimeout(resolve, 12000))
+    }
+    alert('All properties were sent to the backup. Check your Drive folder and Sheet.')
+  }
+
   const sharePublicLink = async () => {
     const slug = (isSuperAdmin ? companies.find(c => c.id === activeCompanyId)?.slug : companyInfo?.slug)
     if (!slug) return alert('Select a company first.')
@@ -1796,6 +1826,7 @@ function App() {
         alert('Property saved successfully!')
       }
 
+      backupProperty({ action: editingProperty ? 'update' : 'create', company: backupCompanyName(), admin: session?.user?.email, property: toBackupPayload(uiRow) })
       announceChange(liveSlug)
       closeForm()
       setActiveTab('All Properties')
@@ -1817,6 +1848,7 @@ function App() {
 
     if (error) return alert('Delete failed: ' + error.message)
 
+    backupProperty({ action: 'delete', company: backupCompanyName(), admin: session?.user?.email, property: toBackupPayload(property) })
     setProperties(prev => prev.filter(p => p.rowId !== property.rowId))
     announceChange(liveSlug)
     closeDetails()
@@ -1847,6 +1879,7 @@ function App() {
     if (error) throw error
 
     const updated = { ...property, media_urls: newUrls, media_sections: sections }
+    backupProperty({ action: 'update', company: backupCompanyName(), admin: session?.user?.email, property: toBackupPayload(updated) })
 
     setProperties(prev => prev.map(p => p.rowId === property.rowId ? updated : p))
     announceChange(liveSlug)
@@ -1907,6 +1940,7 @@ function App() {
       }).select('*').single()
       if (error) throw error
       setPropertyTours(prev => [data, ...prev])
+      backupProperty({ action: 'tour', company: backupCompanyName(), admin: session?.user?.email, property: { id: propertyNumber, sector, media: mediaUrls.map(url => ({ url, folder: 'Tours', label: '' })) } })
       announceChange(liveSlug)
       alert('Property tour uploaded successfully.')
     } catch (error) {
@@ -2280,6 +2314,7 @@ function App() {
                 </div>
 
                 <div>
+                  <button className="cancel-button" onClick={backupAllNow}>Backup to Drive</button>
                   <button className="cancel-button" onClick={sharePublicLink}>Copy Public Link</button>
                   <button className="add-button" onClick={openAddForm}>+ Add Property</button>
                 </div>
