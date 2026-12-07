@@ -115,6 +115,27 @@ async function copyPropertyText(property) {
   }
 }
 
+async function copyMapLink(property) {
+  const link = String(property.map || '').trim()
+  if (!link) return alert('Map link is not added for this property.')
+  try {
+    if (navigator.clipboard?.writeText && window.isSecureContext) await navigator.clipboard.writeText(link)
+    else throw new Error('Clipboard API unavailable')
+    alert('Map link copied.')
+  } catch {
+    const area = document.createElement('textarea')
+    area.value = link
+    area.style.position = 'fixed'; area.style.opacity = '0'
+    document.body.appendChild(area); area.select()
+    const copied = document.execCommand('copy')
+    area.remove()
+    if (copied) alert('Map link copied.')
+    else window.prompt('Copy map link:', link)
+  }
+}
+
+const isAndroidDevice = () => /Android/i.test(navigator.userAgent)
+
 /* ---------- Photo folders (Ground / Basement / Rooms ...) ----------
    Folders are stored inside the existing `special_videos` JSON column as
    objects: { id, title, kind, items: [{ url, label }] }.
@@ -362,6 +383,7 @@ function PublicCard({ property, onView, onShareClient }) {
         <div className="public-card-actions">
           <button className="add-button" onClick={() => onView(property)}>View Property</button>
           <button className="cancel-button" onClick={() => copyPropertyText(view)}>Copy Details</button>
+          <button className="cancel-button" onClick={() => copyMapLink(property)}>Copy Map Link</button>
           <button type="button" className="client-share-button client-share-property-button" onClick={() => onShareClient?.(property.rowId, unitSel === 'All' ? null : unitSel)} disabled={!property.rowId} title={!property.rowId ? 'Property ID is not available yet' : 'Create a private client link'}>Share Property with Client</button>
         </div>
         {property.phone && <a className="public-call-link" href={phoneHref(property.phone)}>Call Caretaker · {property.phone}</a>}
@@ -563,7 +585,7 @@ function DetailsModal({
     setBusy(true)
     setNotice('')
     try {
-      const r = await downloadItems(actionItems, property.id, currentFolder?.title || '', setNotice, () => setPreparedTick(n => n + 1))
+      const r = await downloadItems(actionItems, property.id, currentFolder?.title || '', setNotice, () => setPreparedTick(n => n + 1), isAndroidDevice() ? 'files' : 'zip')
       setNotice(!r.saved ? 'Could not load these files. Please try again.'
         : r.skipped ? `${r.saved} file(s) saved. ${r.skipped} could not be loaded.`
         : r.zipped ? `Done. ${r.saved} files saved as one ZIP (see Downloads / Files app).`
@@ -582,13 +604,13 @@ function DetailsModal({
     setNotice(skippedCount ? skippedCount + ' file(s) could not be shared. Please use Download for those.' : '')
   }
 
-  const runShare = async (files) => {
+  const runShare = async (files, withText = false) => {
     if (!navigator.canShare({ files })) {
       setNotice('This browser cannot share these files directly. Please use Download.')
       return false
     }
     try {
-      await navigator.share(onIOSDevice ? { files, ...shareInfo(shareProp) } : { files })
+      await navigator.share(onIOSDevice || withText ? { files, ...shareInfo(shareProp) } : { files })
       return true
     } catch (error) {
       if (error?.name === 'AbortError') return false
@@ -607,7 +629,7 @@ function DetailsModal({
     }
   }
 
-  const handleShare = async () => {
+  const handleShare = async (withText = false) => {
     if (!actionItems.length || busy || sharingRef.current) return
     sharingRef.current = true
     try {
@@ -617,7 +639,7 @@ function DetailsModal({
       if (!batches.length) { setNotice('These files cannot be shared directly. Please use Download.'); return }
       const no = batchNo >= batches.length ? 0 : batchNo
       const files = batches[no].map(item => makeShareFile(item, property.id, actionItems.indexOf(item)))
-      const sent = await runShare(files)
+      const sent = await runShare(files, withText)
       if (!sent) return
       if (no + 1 < batches.length) setBatchNo(no + 1)
       else finishShare(skipped.length)
@@ -679,9 +701,12 @@ function DetailsModal({
                 <span>{selectedVisible.length} selected</span>
               </>
             )}
-            <button className="add-button" onClick={handleDownload} disabled={busy}>⬇ Download {countLabel}{actionItems.length > 1 ? ' · ZIP' : ''}</button>
+            {!onIOSDevice && <button className="add-button" onClick={handleDownload} disabled={busy}>⬇ {(!isAndroidDevice() && actionItems.length > 1) ? 'Download ZIP' : 'Download'} {countLabel}</button>}
+            {canShare && isAndroidDevice() && allReady && (
+              <button className="cancel-button" onClick={() => handleShare(true)} disabled={busy}>↗ Share with text</button>
+            )}
             {canShare && (
-              <button className="add-button" onClick={handleShare} disabled={busy}>
+              <button className="add-button" onClick={() => handleShare(false)} disabled={busy}>
                 {shareLabel}
               </button>
             )}
@@ -775,6 +800,8 @@ function DetailsModal({
           )}
 
           {property.phone && <a className="add-button" href={phoneHref(property.phone)}>Call Caretaker</a>}
+
+          {property.map && <button className="cancel-button" onClick={() => copyMapLink(property)}>Copy Map Link</button>}
 
           {property.map && <a className="action-link" href={property.map} target="_blank" rel="noreferrer">Open Map ↗</a>}
 

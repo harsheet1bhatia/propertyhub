@@ -32,7 +32,9 @@ async function fetchBlob(url, timeoutMs) {
   try {
     const res = await fetch(url, { mode: 'cors', signal: ctrl?.signal })
     if (!res.ok) throw new Error('HTTP ' + res.status)
-    return await res.blob()
+    const blob = await res.blob()
+    if (!blob.size) throw new Error('empty file')
+    return blob
   } finally { if (timer) clearTimeout(timer) }
 }
 
@@ -61,6 +63,7 @@ function load(item) {
   const p = (async () => {
     const light = lightUrl(url)
     let blob = await cacheRead(light)
+    if (blob && !blob.size) blob = null
     if (!blob) {
       try { blob = await fetchBlob(light, light !== url && isVideoUrl(url) ? 45000 : 0) }
       catch (e) {
@@ -118,7 +121,8 @@ function safe(value) {
 
 export function makeShareFile(item, propertyId, index) {
   const blob = done.get(item.url).blob
-  const mime = (blob.type || (isVideoUrl(item.url) ? 'video/mp4' : 'image/jpeg')).split(';')[0].toLowerCase()
+  const raw = (blob.type || '').split(';')[0].toLowerCase()
+  const mime = /^(image|video)\//.test(raw) ? raw : (isVideoUrl(item.url) ? 'video/mp4' : 'image/jpeg')
   const sub = mime.split('/')[1] || 'jpg'
   const ext = (sub === 'jpeg' ? 'jpg' : sub === 'quicktime' ? 'mov' : sub).replace(/[^a-z0-9]/g, '') || 'jpg'
   const parts = [`Property-${safe(propertyId)}`]
@@ -187,7 +191,7 @@ function saveBlob(blob, name) {
 }
 
 // ONE click: prepares everything (parallel, cached) and saves a single file / a single ZIP.
-export async function downloadItems(items, propertyId, folderName, onStatus, onProgress) {
+export async function downloadItems(items, propertyId, folderName, onStatus, onProgress, mode = 'zip') {
   const total = items.length
   const tick = () => {
     const n = items.filter(i => done.has(i.url)).length
@@ -204,7 +208,14 @@ export async function downloadItems(items, propertyId, folderName, onStatus, onP
     else files.push(makeShareFile(item, propertyId, index))
   })
   if (!files.length) return { saved: 0, skipped, zipped: false }
-  if (files.length === 1) { saveBlob(files[0], files[0].name); return { saved: 1, skipped, zipped: false } }
+  if (files.length === 1 || mode === 'files') {
+    for (let i = 0; i < files.length; i++) {
+      onStatus?.(`Saving ${i + 1}/${files.length}…`)
+      saveBlob(files[i], files[i].name)
+      await new Promise(resolve => setTimeout(resolve, 450))
+    }
+    return { saved: files.length, skipped, zipped: false }
+  }
   onStatus?.('Creating ZIP…')
   const zip = await makeZip(files)
   const base = `Property-${safe(propertyId)}${folderName ? '_' + safe(folderName) : ''}`
