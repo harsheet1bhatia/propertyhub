@@ -539,6 +539,7 @@ function DetailsModal({
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [textPending, setTextPending] = useState(false)
+  const [shareDebug, setShareDebug] = useState('')
   const [unitSel, setUnitSel] = useState('All')
   const unitList = getUnits(property)
   // only the chosen type (e.g. 1RK) goes into copied text / share caption
@@ -639,6 +640,7 @@ function DetailsModal({
       if (!batches.length) { setNotice('These files cannot be shared directly. Please use Download.'); return }
       const no = batchNo >= batches.length ? 0 : batchNo
       const files = batches[no].map(item => makeShareFile(item, property.id, actionItems.indexOf(item)))
+      setShareDebug(files.map(f => (f.type.split('/')[1] || '?') + ' ' + (f.size / 1048576).toFixed(1) + 'MB').join(', '))
       const sent = await runShare(files, withText)
       if (!sent) return
       if (no + 1 < batches.length) setBatchNo(no + 1)
@@ -702,9 +704,6 @@ function DetailsModal({
               </>
             )}
             {!onIOSDevice && <button className="add-button" onClick={handleDownload} disabled={busy}>⬇ {(!isAndroidDevice() && actionItems.length > 1) ? 'Download ZIP' : 'Download'} {countLabel}</button>}
-            {canShare && isAndroidDevice() && allReady && (
-              <button className="cancel-button" onClick={() => handleShare(true)} disabled={busy}>↗ Share with text</button>
-            )}
             {canShare && (
               <button className="add-button" onClick={() => handleShare(false)} disabled={busy}>
                 {shareLabel}
@@ -716,6 +715,7 @@ function DetailsModal({
           </div>
         )}
         {notice && <p className="detail-line" role="status">{notice}</p>}
+        {shareDebug && <p className="detail-line" style={{ fontSize: 12, opacity: 0.7 }}>Last share: {shareDebug}</p>}
         {textPending && <div className="gallery-actions"><button className="add-button" onClick={handleShareText}>↗ Send Details Text</button></div>}
 
         {showOverview ? (

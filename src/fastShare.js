@@ -56,6 +56,12 @@ async function cacheWrite(key, blob) {
   } catch { /* storage full: ignore */ }
 }
 
+// Copies the file fully into memory. Android share apps need real in-memory data
+// (a file that is still backed by the browser cache / network can arrive EMPTY in WhatsApp etc.)
+async function solid(blob) {
+  try { return new Blob([await blob.arrayBuffer()], { type: blob.type }) } catch { return blob }
+}
+
 function load(item) {
   const url = item.url
   if (done.has(url)) return Promise.resolve()
@@ -65,16 +71,15 @@ function load(item) {
     let blob = await cacheRead(light)
     if (blob && !blob.size) blob = null
     if (!blob) {
-      try { blob = await fetchBlob(light, light !== url && isVideoUrl(url) ? 45000 : 0) }
-      catch (e) {
+      try {
+        blob = await fetchBlob(light, light !== url && isVideoUrl(url) ? 45000 : 0)
+        cacheWrite(light, blob)
+      } catch (e) {
         if (light === url) throw e
         blob = await fetchBlob(url, 0) // fallback: original file
-        done.set(url, { blob })
-        return
       }
-      cacheWrite(light, blob)
     }
-    done.set(url, { blob })
+    done.set(url, { blob: await solid(blob) })
   })().catch(() => { done.set(url, { failed: true }) }).finally(() => { inflight.delete(url) })
   inflight.set(url, p)
   return p
@@ -94,24 +99,34 @@ export async function prepareShareItems(items, onProgress) {
   await Promise.all([...pool(photos, PHOTO_POOL), ...pool(videos, VIDEO_POOL), ...waiting])
 }
 
-// Android Chrome accepts about 10 files / 50 MB per share; iPhone is more relaxed.
+// Android: photos and videos are NEVER mixed in one share, and every video goes alone
+// (mixed / multiple videos are what makes Android apps say "can't send empty message").
+// iPhone is relaxed and keeps everything together.
 export function buildShareBatches(items, ios) {
-  const maxCount = ios ? 40 : 10
   const maxBytes = ios ? 150 * 1024 * 1024 : 48 * 1024 * 1024
-  const batches = []
+  const ready = []
   const skipped = []
-  let cur = []
-  let size = 0
   for (const item of items) {
     const entry = done.get(item.url)
-    if (!entry || entry.failed) { skipped.push(item); continue }
-    const bytes = entry.blob.size
-    if (bytes > 250 * 1024 * 1024) { skipped.push(item); continue }
-    if (cur.length && (cur.length >= maxCount || size + bytes > maxBytes)) { batches.push(cur); cur = []; size = 0 }
-    cur.push(item)
-    size += bytes
+    if (!entry || entry.failed || entry.blob.size > 250 * 1024 * 1024) skipped.push(item)
+    else ready.push(item)
   }
-  if (cur.length) batches.push(cur)
+  const groups = ios ? [{ list: ready, max: 40 }] : [
+    { list: ready.filter(i => !isVideoUrl(i.url)), max: 10 },
+    { list: ready.filter(i => isVideoUrl(i.url)), max: 1 }
+  ]
+  const batches = []
+  for (const { list, max } of groups) {
+    let cur = []
+    let size = 0
+    for (const item of list) {
+      const bytes = done.get(item.url).blob.size
+      if (cur.length && (cur.length >= max || size + bytes > maxBytes)) { batches.push(cur); cur = []; size = 0 }
+      cur.push(item)
+      size += bytes
+    }
+    if (cur.length) batches.push(cur)
+  }
   return { batches, skipped }
 }
 
