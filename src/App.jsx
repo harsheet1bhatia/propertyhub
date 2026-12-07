@@ -1588,16 +1588,26 @@ function App() {
 
   /* ---------- Property form ---------- */
   const backupCompanyName = () => ((isSuperAdmin ? companies.find(c => c.id === activeCompanyId)?.name : companyInfo?.name) || '')
-  const backupAllNow = async () => {
+    const backupAllNow = async () => {
     if (!import.meta.env.VITE_BACKUP_URL) return alert('Backup is not set up yet. Add VITE_BACKUP_URL and VITE_BACKUP_KEY (see README-v8).')
-    if (!properties.length) return alert('No properties to back up.')
-    if (!window.confirm('Send all ' + properties.length + ' properties to Google Drive + Google Sheet? It runs in the background and can take several minutes. You can press it again safely, files already saved are skipped.')) return
+    if (!properties.length && !propertyTours.length) return alert('Nothing to back up.')
+    if (!window.confirm('Send ' + properties.length + ' properties and ' + propertyTours.length + ' tours to Google Drive + Google Sheet? It runs in the background and can take several minutes. You can press it again safely, files already saved are skipped.')) return
+    const company = backupCompanyName()
+    const admin = session?.user?.email
     const list = [...properties]
     for (let i = 0; i < list.length; i += 4) {
-      backupProperty({ action: 'update', company: backupCompanyName(), admin: session?.user?.email, properties: list.slice(i, i + 4).map(toBackupPayload) })
+      backupProperty({ action: 'update', company, admin, properties: list.slice(i, i + 4).map(toBackupPayload) })
       await new Promise(resolve => setTimeout(resolve, 12000))
     }
-    alert('All properties were sent to the backup. Check your Drive folder and Sheet.')
+    const tours = [...propertyTours]
+    for (let i = 0; i < tours.length; i += 2) {
+      backupProperty({
+        action: 'tour', company, admin,
+        properties: tours.slice(i, i + 2).map(t => ({ id: t.property_number, sector: t.sector, media: (t.media_urls || []).map(url => ({ url, folder: 'Tours', label: '' })) }))
+      })
+      await new Promise(resolve => setTimeout(resolve, 20000))
+    }
+    alert('Everything was sent to the backup. Check your Drive folder and Sheet.')
   }
 
   const sharePublicLink = async () => {
