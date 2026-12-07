@@ -6,6 +6,7 @@ import ImagePreview, { videoPoster } from './ImagePreview'
 import { withUnit } from './unitShare'
 import { backupProperty, toBackupPayload } from './backup'
 import { useTabBrand } from './tabBrand'
+import { getEditState, isEdited, buildEditedUrl, prewarm } from './videoEdit'
 import { uploadToCloudinary } from './cloudinary'
 import { InstallButton, BottomNav, useLiveRefresh, announceChange, cacheGet, cacheSet, cacheClear, lsGet, lsSet, useBrand } from './pwa'
 
@@ -630,13 +631,13 @@ function DetailsModal({
     }
   }
 
-  const handleShare = async (withText = false) => {
+  const handleShare = async (withText = false, together = false) => {
     if (!actionItems.length || busy || sharingRef.current) return
     sharingRef.current = true
     try {
       setNotice('')
       if (!allReady) await prepareShareItems(actionItems, () => setPreparedTick(n => n + 1))
-      const { batches, skipped } = buildShareBatches(actionItems, onIOSDevice)
+      const { batches, skipped } = buildShareBatches(actionItems, onIOSDevice, together)
       if (!batches.length) { setNotice('These files cannot be shared directly. Please use Download.'); return }
       const no = batchNo >= batches.length ? 0 : batchNo
       const files = batches[no].map(item => makeShareFile(item, property.id, actionItems.indexOf(item)))
@@ -704,6 +705,9 @@ function DetailsModal({
               </>
             )}
             {!onIOSDevice && <button className="add-button" onClick={handleDownload} disabled={busy}>⬇ {(!isAndroidDevice() && actionItems.length > 1) ? 'Download ZIP' : 'Download'} {countLabel}</button>}
+            {canShare && isAndroidDevice() && allReady && plan.batches.length > 1 && (
+              <button className="cancel-button" onClick={() => handleShare(false, true)} disabled={busy}>↗ Share all together</button>
+            )}
             {canShare && (
               <button className="add-button" onClick={() => handleShare(false)} disabled={busy}>
                 {shareLabel}
@@ -812,7 +816,7 @@ function DetailsModal({
   )
 }
 
-function PropertyToursPanel({ tours, isAdmin, onUpload, onDelete, onRename, uploading }) {
+function PropertyToursPanel({ tours, isAdmin, onUpload, onDelete, onRename, onEditVideos, uploading }) {
   const [propertyNumber, setPropertyNumber] = useState('')
   const [sector, setSector] = useState('')
   const [files, setFiles] = useState([])
@@ -833,6 +837,35 @@ function PropertyToursPanel({ tours, isAdmin, onUpload, onDelete, onRename, uplo
     if (ok) setRenameId(null)
   }
   const [tourSort, setTourSort] = useState('newest')
+  // ----- light video editing (mute / trim) -----
+  const [trimKey, setTrimKey] = useState(null)
+  const [trimForm, setTrimForm] = useState({ start: '', end: '' })
+  const [editBusy, setEditBusy] = useState(false)
+  const allMuted = tour => (tour.media_urls || []).length > 0 && (tour.media_urls || []).every(u => getEditState(u).mute)
+  const saveUrls = async (tour, urls, silent = false) => {
+    setEditBusy(true)
+    const ok = await onEditVideos(tour, urls, silent)
+    setEditBusy(false)
+    if (ok) tourFilesRef.current = {}
+    return ok
+  }
+  const setMuteForTour = (tour, mute) => saveUrls(tour, (tour.media_urls || []).map(u => buildEditedUrl(u, { mute })))
+  const muteAllTours = async (mute) => {
+    if (!window.confirm((mute ? 'Mute the sound of ALL videos in ALL property tours?' : 'Bring back the sound in ALL property tour videos?') + ' The original videos stay safe, you can undo any time.')) return
+    let changed = 0
+    for (const tour of tours) {
+      const urls = (tour.media_urls || []).map(u => buildEditedUrl(u, { mute }))
+      if (urls.some((u, i) => u !== tour.media_urls[i])) { if (await saveUrls(tour, urls, true)) changed++ }
+    }
+    alert(changed + ' tour(s) updated.')
+  }
+  const saveTrim = async (tour, index) => {
+    const s = parseFloat(trimForm.start) || 0
+    const e = parseFloat(trimForm.end) || 0
+    if (e && e <= s) return alert('End second must be bigger than start second.')
+    const ok = await saveUrls(tour, tour.media_urls.map((u, i) => i === index ? buildEditedUrl(u, { start: trimForm.start, end: trimForm.end }) : u))
+    if (ok) setTrimKey(null)
+  }
   const filteredTours = useMemo(() => {
     const q = tourSearch.trim().toLowerCase()
     const list = tours.filter(tour => `${tour.property_number || ''} ${tour.sector || ''}`.toLowerCase().includes(q))
@@ -916,6 +949,8 @@ function PropertyToursPanel({ tours, isAdmin, onUpload, onDelete, onRename, uplo
           <option value="sector">Sector (A-Z)</option>
         </select>
         <button type="button" className="cancel-button" onClick={() => { setTourSearch(''); setTourSort('newest') }}>Reset</button>
+        {isAdmin && onEditVideos && tours.length > 0 && <button type="button" className="cancel-button" disabled={editBusy} onClick={() => muteAllTours(true)}>🔇 Mute ALL tour videos</button>}
+        {isAdmin && onEditVideos && tours.length > 0 && <button type="button" className="cancel-button" disabled={editBusy} onClick={() => muteAllTours(false)}>🔊 Unmute ALL</button>}
       </div>
 
       {isAdmin && (
@@ -953,6 +988,26 @@ function PropertyToursPanel({ tours, isAdmin, onUpload, onDelete, onRename, uplo
           <div className="property-tour-videos">
             {(tour.media_urls || []).map((url, index) => <div className="property-tour-video" key={`${url}-${index}`}>
               <video src={url} controls playsInline preload="metadata" />
+              {isAdmin && onEditVideos && (() => {
+                const st = getEditState(url)
+                const k = `${tour.id}-${index}`
+                return (
+                  <div className="video-edit-row">
+                    {st.mute && <span className="video-edit-badge">🔇 Muted</span>}
+                    {(st.start !== '' || st.end !== '') && <span className="video-edit-badge">✂ {st.start || 0}s – {st.end ? st.end + 's' : 'end'}</span>}
+                    <button type="button" className="cancel-button" disabled={editBusy} onClick={() => { setTrimKey(trimKey === k ? null : k); setTrimForm({ start: st.start, end: st.end }) }}>✂ Trim</button>
+                    {isEdited(url) && <button type="button" className="cancel-button" disabled={editBusy} onClick={() => saveUrls(tour, tour.media_urls.map((u, i) => i === index ? buildEditedUrl(u, { reset: true }) : u))}>↩ Undo edit</button>}
+                    {trimKey === k && (
+                      <div className="video-trim-form">
+                        <input type="number" min="0" step="0.1" placeholder="Start (sec)" value={trimForm.start} onChange={e => setTrimForm(p => ({ ...p, start: e.target.value }))} />
+                        <input type="number" min="0" step="0.1" placeholder="End (sec)" value={trimForm.end} onChange={e => setTrimForm(p => ({ ...p, end: e.target.value }))} />
+                        <button type="button" className="add-button" disabled={editBusy} onClick={() => saveTrim(tour, index)}>{editBusy ? 'Saving…' : 'Save trim'}</button>
+                        <button type="button" className="cancel-button" onClick={() => setTrimKey(null)}>Cancel</button>
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
               <div className="property-tour-actions">
                 <button className="cancel-button" type="button" onClick={() => downloadOne(url, tour.property_number, index)}>Download</button>
                 <button className="cancel-button" type="button" disabled={busyShare === `${tour.property_number}-${index}`} onClick={() => shareOne(url, `Property ${tour.property_number} - ${tour.sector}`, tour.property_number, index)}>{busyShare === `${tour.property_number}-${index}` ? 'Preparing…' : readyShare?.key === `${tour.property_number}-${index}` ? 'Tap again to Share' : 'Share Video'}</button>
@@ -960,6 +1015,7 @@ function PropertyToursPanel({ tours, isAdmin, onUpload, onDelete, onRename, uplo
             </div>)}
           </div>
           {isAdmin && onRename && renameId !== tour.id && <button className="tour-delete-button" style={{ color: 'var(--acc-deep)', marginRight: 18 }} type="button" onClick={() => startRename(tour)}>Rename</button>}
+          {isAdmin && onEditVideos && (tour.media_urls || []).length > 0 && <button className="tour-delete-button" style={{ color: 'var(--acc-deep)', marginRight: 18 }} type="button" disabled={editBusy} onClick={() => setMuteForTour(tour, !allMuted(tour))}>{allMuted(tour) ? '🔊 Unmute all' : '🔇 Mute all'}</button>}
           {isAdmin && <button className="tour-delete-button" type="button" onClick={() => onDelete(tour)}>Delete Tour</button>}
         </article>)}
       </div> : <div className="tour-empty-state">{tours.length ? 'No tours match your search.' : 'No property tours uploaded yet.'}</div>}
@@ -1995,6 +2051,16 @@ function App() {
     announceChange(liveSlug)
   }
 
+  const editTourVideos = async (tour, mediaUrls, silent = false) => {
+    if (!isAdmin) return false
+    const { data, error } = await supabase.from('property_tours').update({ media_urls: mediaUrls }).eq('id', tour.id).select('*').single()
+    if (error) { alert('Could not save the video edit: ' + error.message); return false }
+    setPropertyTours(prev => prev.map(item => item.id === tour.id ? data : item))
+    if (!silent) mediaUrls.forEach(prewarm)
+    announceChange(liveSlug)
+    return true
+  }
+
   const renamePropertyTour = async (tour, { propertyNumber, sector }) => {
     if (!isAdmin) return false
     const { data, error } = await supabase.from('property_tours')
@@ -2229,7 +2295,7 @@ function App() {
 
         <section className="content">
           {activeTab === 'Property Tours' ? (
-            <PropertyToursPanel tours={propertyTours} isAdmin={isAdmin} onUpload={uploadPropertyTour} onDelete={deletePropertyTour} onRename={renamePropertyTour} uploading={tourUploading} />
+            <PropertyToursPanel tours={propertyTours} isAdmin={isAdmin} onUpload={uploadPropertyTour} onDelete={deletePropertyTour} onRename={renamePropertyTour} onEditVideos={editTourVideos} uploading={tourUploading} />
           ) : activeTab === 'Manage Companies' && isSuperAdmin ? (
             <div className="property-section">
               <div className="section-heading"><div><h2>Manage Companies</h2><p>Create a separate workspace for each company.</p></div></div>

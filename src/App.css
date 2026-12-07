@@ -1157,3 +1157,10 @@ html { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
 .app .tour-filter-row .tour-search-input { flex: 1 1 260px; width: auto; }
 .app .tour-filter-row select { flex: 0 1 190px; padding: 13px 14px; border-radius: 13px; }
 .app .tour-filter-row .cancel-button { padding: 13px 20px; }
+
+/* ================= v11 ADDITIONS — tour video edit ================= */
+.app .video-edit-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 9px; }
+.app .video-edit-row .cancel-button { padding: 8px 14px; font-size: 12px; }
+.app .video-edit-badge { padding: 4px 10px; border-radius: 999px; background: var(--acc-soft); color: var(--acc-deep); border: 1px solid var(--acc-line); font-size: 12px; font-weight: 700; }
+.app .video-trim-form { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: #faf5ea; }
+.app .video-trim-form input { width: 120px; padding: 9px 10px; font-size: 14px; }

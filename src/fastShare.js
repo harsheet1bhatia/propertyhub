@@ -102,7 +102,7 @@ export async function prepareShareItems(items, onProgress) {
 // Android: photos and videos are NEVER mixed in one share, and every video goes alone
 // (mixed / multiple videos are what makes Android apps say "can't send empty message").
 // iPhone is relaxed and keeps everything together.
-export function buildShareBatches(items, ios) {
+export function buildShareBatches(items, ios, together = false) {
   const maxBytes = ios ? 150 * 1024 * 1024 : 48 * 1024 * 1024
   const ready = []
   const skipped = []
@@ -111,7 +111,7 @@ export function buildShareBatches(items, ios) {
     if (!entry || entry.failed || entry.blob.size > 250 * 1024 * 1024) skipped.push(item)
     else ready.push(item)
   }
-  const groups = ios ? [{ list: ready, max: 40 }] : [
+  const groups = ios ? [{ list: ready, max: 40 }] : together ? [{ list: ready, max: 10 }] : [
     { list: ready.filter(i => !isVideoUrl(i.url)), max: 10 },
     { list: ready.filter(i => isVideoUrl(i.url)), max: 1 }
   ]
