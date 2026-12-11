@@ -345,6 +345,170 @@ function Pagination({ currentPage, totalPages, setCurrentPage, itemsPerPage, set
   )
 }
 
+/* ---------- Status (WhatsApp-style, 24 hours) ---------- */
+const STATUS_COLORS = ['#176b42', '#1d4ed8', '#7c3aed', '#be123c', '#b45309', '#111827']
+
+function statusAgo(iso) {
+  const mins = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000))
+  if (mins < 1) return 'Just now'
+  if (mins < 60) return `${mins} min ago`
+  return `${Math.floor(mins / 60)} hr ago`
+}
+
+// Company logo with a ring: company colour = new, grey = already seen. One segment per status.
+function StatusLogo({ companyInfo, statuses, seen, onOpen }) {
+  const accent = companyInfo?.theme_color || '#b08d57'
+  const logo = companyInfo?.logo_url
+    ? <img src={companyInfo.logo_url} alt="Company logo" />
+    : <span className="public-brand-monogram">{(companyInfo?.name || 'P').slice(0, 1)}</span>
+  const n = statuses.length
+  if (!n) return logo
+  const R = 46
+  const C = 2 * Math.PI * R
+  const seg = C / n
+  const gap = n > 1 ? 7 : 0
+  const dash = Math.max(2, seg - gap)
+  return (
+    <button type="button" className="status-logo has-status" onClick={onOpen} aria-label="View status updates">
+      {logo}
+      <svg className="status-ring" viewBox="0 0 100 100" aria-hidden="true">
+        {statuses.map((s, i) => (
+          <circle key={s.id} cx="50" cy="50" r={R} fill="none" strokeWidth="5" strokeLinecap="round"
+            stroke={seen.has(s.id) ? '#9aa0a6' : accent}
+            strokeDasharray={`${dash} ${C - dash}`} strokeDashoffset={-(i * seg + gap / 2)}
+            transform="rotate(-90 50 50)" />
+        ))}
+      </svg>
+    </button>
+  )
+}
+
+function StatusViewer({ statuses, startIndex = 0, company, accent, onSeen, onClose }) {
+  const [index, setIndex] = useState(Math.min(Math.max(0, startIndex), Math.max(0, statuses.length - 1)))
+  const [paused, setPaused] = useState(false)
+  const pressAt = useRef(0)
+  const current = statuses[index]
+
+  useEffect(() => { if (current) onSeen?.(current.id) }, [current?.id])
+
+  const next = () => { if (index + 1 < statuses.length) setIndex(index + 1); else onClose() }
+  const prev = () => setIndex(Math.max(0, index - 1))
+  const tap = (fn) => () => { if (Date.now() - pressAt.current < 350) fn() }
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'Escape') onClose()
+      if (e.key === 'ArrowRight') next()
+      if (e.key === 'ArrowLeft') prev()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
+  if (!current) return null
+  const isText = current.kind === 'text'
+  const seconds = isText ? Math.min(12, Math.max(5, Math.ceil((current.text_content || '').length / 16))) : 6
+  const hold = { onPointerDown: () => { pressAt.current = Date.now(); setPaused(true) }, onPointerUp: () => setPaused(false), onPointerLeave: () => setPaused(false), onPointerCancel: () => setPaused(false) }
+
+  return (
+    <div className="status-viewer">
+      <div className="status-bars">
+        {statuses.map((s, i) => (
+          <span className="status-bar" key={s.id}>
+            <i key={i === index ? `run${index}` : `s${i}`} className={i < index ? 'done' : i === index ? 'run' : ''}
+              style={i === index ? { animationDuration: `${seconds}s`, animationPlayState: paused ? 'paused' : 'running' } : undefined}
+              onAnimationEnd={i === index ? next : undefined} />
+          </span>
+        ))}
+      </div>
+      <div className="status-head">
+        {company?.logo_url ? <img src={company.logo_url} alt="" /> : <span className="status-head-mono">{(company?.name || 'P').slice(0, 1)}</span>}
+        <div><strong>{company?.name || 'Status'}</strong><small>{statusAgo(current.created_at)}</small></div>
+        <button type="button" className="status-close" onClick={onClose} aria-label="Close">×</button>
+      </div>
+      <div className={`status-body ${isText ? 'is-text' : 'is-photo'}`} style={isText ? { background: current.bg_color || accent } : undefined} {...hold}>
+        {isText
+          ? <p className="status-text">{current.text_content}</p>
+          : <>
+            <img src={thumb(current.image_url, 1080)} alt="Status" draggable={false} />
+            {current.text_content && <p className="status-caption">{current.text_content}</p>}
+          </>}
+        <button type="button" className="status-tap status-tap-left" onClick={tap(prev)} aria-label="Previous" />
+        <button type="button" className="status-tap status-tap-right" onClick={tap(next)} aria-label="Next" />
+      </div>
+    </div>
+  )
+}
+
+// Admin: post a text / photo status, see the live ones, delete
+function StatusManager({ accent, statuses, posting, onPost, onDelete, onPreview }) {
+  const [mode, setMode] = useState('text')
+  const [text, setText] = useState('')
+  const [color, setColor] = useState('')
+  const [file, setFile] = useState(null)
+  const bg = color || accent || '#176b42'
+
+  const submit = async (e) => {
+    e.preventDefault()
+    if (mode === 'text' && !text.trim()) return alert('Write something for the status.')
+    if (mode === 'photo' && !file) return alert('Choose a photo for the status.')
+    const ok = await onPost({ kind: mode, text: text.trim(), color: mode === 'text' ? bg : '', file })
+    if (ok) { setText(''); setFile(null); e.target.reset?.() }
+  }
+
+  return (
+    <div className="property-section">
+      <div className="section-heading">
+        <div><h2>Status</h2><p>Post a text or photo status. Viewers see it on the company logo for 24 hours.</p></div>
+        <span className="count">{statuses.length} live</span>
+      </div>
+
+      <form className="status-compose" onSubmit={submit}>
+        <div className="status-mode">
+          <button type="button" className={`unit-chip ${mode === 'text' ? 'on' : ''}`} onClick={() => setMode('text')}>✎ Text</button>
+          <button type="button" className={`unit-chip ${mode === 'photo' ? 'on' : ''}`} onClick={() => setMode('photo')}>🖼 Photo</button>
+        </div>
+
+        {mode === 'text' ? (
+          <>
+            <div className="status-preview" style={{ background: bg }}><p>{text || 'Your status text…'}</p></div>
+            <textarea rows="3" maxLength={300} placeholder="Write your status (e.g. New 1RK available in Sector 39)" value={text} onChange={e => setText(e.target.value)} />
+            <div className="status-colors">
+              {[accent, ...STATUS_COLORS].filter(Boolean).map((c, i) => (
+                <button type="button" key={c + i} className={`status-color ${bg === c ? 'on' : ''}`} style={{ background: c }} onClick={() => setColor(c)} aria-label="Background colour" />
+              ))}
+            </div>
+          </>
+        ) : (
+          <>
+            <input type="file" accept="image/*" onChange={e => setFile(e.target.files?.[0] || null)} />
+            <textarea rows="2" maxLength={200} placeholder="Caption (optional)" value={text} onChange={e => setText(e.target.value)} />
+          </>
+        )}
+
+        <button className="add-button" type="submit" disabled={posting}>{posting ? 'Posting…' : 'Post Status'}</button>
+      </form>
+
+      <div className="status-list">
+        {!statuses.length && <div className="tour-empty-state">No live status. Post one above.</div>}
+        {statuses.map((s, i) => (
+          <div className="status-row" key={s.id}>
+            {s.kind === 'photo'
+              ? <img src={thumb(s.image_url, 160)} alt="" />
+              : <span className="status-swatch" style={{ background: s.bg_color || accent }}>Aa</span>}
+            <div className="status-row-text">
+              <strong>{s.text_content ? (s.text_content.length > 60 ? s.text_content.slice(0, 60) + '…' : s.text_content) : 'Photo status'}</strong>
+              <small>Posted {statusAgo(s.created_at)} · disappears in {Math.max(1, Math.ceil((new Date(s.expires_at).getTime() - Date.now()) / 3600000))} hr</small>
+            </div>
+            <button type="button" className="cancel-button" onClick={() => onPreview(i)}>Preview</button>
+            <button type="button" className="cancel-button danger-button" onClick={() => onDelete(s)}>Delete</button>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function UnitChips({ units, value, onChange }) {
   return (
     <div className="unit-pick">
@@ -1073,6 +1237,12 @@ function App() {
   const [editingProperty, setEditingProperty] = useState(false)
   const [editingOriginalId, setEditingOriginalId] = useState(null)
   const [selectedMedia, setSelectedMedia] = useState([])
+  const [statuses, setStatuses] = useState([])
+  const [statusPosting, setStatusPosting] = useState(false)
+  const [statusView, setStatusView] = useState(null)
+  const [seenIds, setSeenIds] = useState(() => {
+    try { return new Set(JSON.parse(window.localStorage.getItem('ph_seen_status') || '[]')) } catch { return new Set() }
+  })
 
   const isAdmin = role === 'admin' || role === 'super_admin'
   const isSuperAdmin = role === 'super_admin'
@@ -1272,6 +1442,41 @@ function App() {
     })
     return () => { active = false }
   }, [])
+
+  /* ---------- Status updates (24 hours) ---------- */
+  useEffect(() => {
+    if (isClientShare) return undefined
+    let active = true
+    if (isPublic) {
+      supabase.rpc('get_public_company_statuses', { p_company_slug: companySlug }).then(({ data, error }) => {
+        if (!active || error) return // table not created yet: simply no status
+        setStatuses(data || [])
+      })
+    } else if (role && activeCompanyId) {
+      const nowIso = new Date().toISOString()
+      supabase.from('company_statuses').delete().eq('company_id', activeCompanyId).lt('expires_at', nowIso).then(() => {})
+      supabase.from('company_statuses').select('*').eq('company_id', activeCompanyId).gt('expires_at', nowIso).order('created_at', { ascending: true })
+        .then(({ data, error }) => {
+          if (!active || error) return
+          setStatuses(data || [])
+        })
+    }
+    return () => { active = false }
+  }, [role, activeCompanyId, refreshTick])
+
+  const liveStatuses = useMemo(() => statuses.filter(s => new Date(s.expires_at).getTime() > Date.now()), [statuses, refreshTick])
+  const markSeen = (id) => setSeenIds(prev => {
+    if (prev.has(id)) return prev
+    const next = new Set(prev)
+    next.add(id)
+    try { window.localStorage.setItem('ph_seen_status', JSON.stringify([...next].slice(-300))) } catch {}
+    return next
+  })
+  const openStatus = () => {
+    if (!liveStatuses.length) return
+    const first = liveStatuses.findIndex(s => !seenIds.has(s.id))
+    setStatusView({ start: first === -1 ? 0 : first })
+  }
 
   /* ---------- Load properties for the active company ---------- */
   useEffect(() => {
@@ -2027,6 +2232,34 @@ function App() {
     return true
   }
 
+  const postStatus = async ({ kind, text, color, file }) => {
+    if (!isAdmin || !activeCompanyId || statusPosting) return false
+    setStatusPosting(true)
+    try {
+      const image_url = kind === 'photo' ? await uploadToCloudinary(file) : null
+      const { data, error } = await supabase.from('company_statuses')
+        .insert({ company_id: activeCompanyId, kind, text_content: text || null, image_url, bg_color: color || null })
+        .select('*').single()
+      if (error) throw error
+      setStatuses(prev => [...prev, data])
+      announceChange(liveSlug)
+      return true
+    } catch (error) {
+      alert('Could not post status: ' + error.message)
+      return false
+    } finally {
+      setStatusPosting(false)
+    }
+  }
+
+  const deleteStatus = async (status) => {
+    if (!isAdmin || !window.confirm('Delete this status?')) return
+    const { error } = await supabase.from('company_statuses').delete().eq('id', status.id)
+    if (error) return alert('Could not delete status: ' + error.message)
+    setStatuses(prev => prev.filter(s => s.id !== status.id))
+    announceChange(liveSlug)
+  }
+
   const renamePropertyTour = async (tour, { propertyNumber, sector }) => {
     if (!isAdmin) return false
     const { data, error } = await supabase.from('property_tours')
@@ -2061,6 +2294,11 @@ function App() {
 
   const previewModal = previewMedia && (
     <ImagePreview images={previewMedia.images} initialIndex={previewMedia.index} onClose={() => setPreviewMedia(null)} />
+  )
+
+  const statusCompany = isPublic ? companyInfo : (isSuperAdmin ? companies.find(c => c.id === activeCompanyId) : companyInfo)
+  const statusViewer = statusView && liveStatuses.length > 0 && (
+    <StatusViewer statuses={liveStatuses} startIndex={statusView.start} company={statusCompany} accent={statusCompany?.theme_color || '#b08d57'} onSeen={markSeen} onClose={() => setStatusView(null)} />
   )
 
   const pagination = (
@@ -2116,7 +2354,7 @@ function App() {
           <section className="content">
             {activeTab === 'Property Tours' ? <>
               <div className="public-company-header">
-                <div className="public-brand-lockup">{companyInfo?.logo_url ? <img src={companyInfo.logo_url} alt="Company logo" /> : <span className="public-brand-monogram">{(companyInfo?.name || 'P').slice(0,1)}</span>}<div className="public-brand-text"><h1>{companyInfo?.name || 'PROPERTY LISTINGS'}</h1></div></div>
+                <div className="public-brand-lockup"><StatusLogo companyInfo={companyInfo} statuses={liveStatuses} seen={seenIds} onOpen={openStatus} /><div className="public-brand-text"><h1>{companyInfo?.name || 'PROPERTY LISTINGS'}</h1></div></div>
                 <div className="public-header-actions"><div className="broker-share-name-field"><label htmlFor="broker-display-name">Your Name (shown to clients)</label><input id="broker-display-name" type="text" value={brokerDisplayName} onChange={e => { const value = e.target.value; setBrokerDisplayName(value); try { window.localStorage.setItem('propertyhub_broker_display_name', value) } catch {} }} placeholder="Enter your name" maxLength={60} /></div>
                 <InstallButton />
                 <button type="button" className="client-share-button client-share-all-button" onClick={() => shareClientLink(null)}>Share All Properties</button>
@@ -2126,7 +2364,7 @@ function App() {
               <PropertyToursPanel tours={propertyTours} isAdmin={false} />
             </> : <>
             <div className="public-company-header">
-              <div className="public-brand-lockup">{companyInfo?.logo_url ? <img src={companyInfo.logo_url} alt="Company logo" /> : <span className="public-brand-monogram">{(companyInfo?.name || 'P').slice(0,1)}</span>}<div className="public-brand-text"><h1>{companyInfo?.name || 'PROPERTY LISTINGS'}</h1></div></div>
+              <div className="public-brand-lockup"><StatusLogo companyInfo={companyInfo} statuses={liveStatuses} seen={seenIds} onOpen={openStatus} /><div className="public-brand-text"><h1>{companyInfo?.name || 'PROPERTY LISTINGS'}</h1></div></div>
               <div className="public-header-actions"><div className="broker-share-name-field"><label htmlFor="broker-display-name">Your Name (shown to clients)</label><input id="broker-display-name" type="text" value={brokerDisplayName} onChange={e => { const value = e.target.value; setBrokerDisplayName(value); try { window.localStorage.setItem('propertyhub_broker_display_name', value) } catch {} }} placeholder="Enter your name" maxLength={60} /></div>
                 <InstallButton />
                 <button type="button" className="client-share-button client-share-all-button" onClick={() => shareClientLink(null)}>Share All Properties</button>
@@ -2143,6 +2381,7 @@ function App() {
 
             {detailsModal}
             {previewModal}
+{statusViewer}
             <footer className="app-footer">Contact Harsheet for Any Update · <a href="tel:7717463674">7717463674</a><small className="ph-version" style={{ opacity: 0.5 }}> · v6</small></footer>
           </section>
         </main>
@@ -2210,7 +2449,7 @@ function App() {
   }
 
   // Admin app
-  const tabs = ['All Properties', 'Property Tours', 'Company Settings', ...(isSuperAdmin ? ['Manage Companies'] : []), ...(canManageAdmins ? ['Manage Admins', 'Activity'] : [])]
+  const tabs = ['All Properties', 'Property Tours', 'Status', 'Company Settings', ...(isSuperAdmin ? ['Manage Companies'] : []), ...(canManageAdmins ? ['Manage Admins', 'Activity'] : [])]
   const editingFolders = editingProperty
     ? getFolders({ media_urls: editingExistingMedia, media_sections: properties.find(p => p.rowId === editingOriginalId)?.media_sections || [] })
     : []
@@ -2260,7 +2499,9 @@ function App() {
         </header>
 
         <section className="content">
-          {activeTab === 'Property Tours' ? (
+          {activeTab === 'Status' ? (
+            <StatusManager accent={statusCompany?.theme_color || '#176b42'} statuses={liveStatuses} posting={statusPosting} onPost={postStatus} onDelete={deleteStatus} onPreview={(i) => setStatusView({ start: i })} />
+          ) : activeTab === 'Property Tours' ? (
             <PropertyToursPanel tours={propertyTours} isAdmin={isAdmin} onUpload={uploadPropertyTour} onDelete={deletePropertyTour} onRename={renamePropertyTour} onEditVideos={editTourVideos} uploading={tourUploading} />
           ) : activeTab === 'Manage Companies' && isSuperAdmin ? (
             <div className="property-section">
@@ -2599,6 +2840,7 @@ function App() {
         moreItems={[
           ...(canManageAdmins ? [{ label: 'Manage Admins', onClick: () => setActiveTab('Manage Admins') }, { label: 'Activity', onClick: () => setActiveTab('Activity') }] : []),
           ...(isSuperAdmin ? [{ label: 'Manage Companies', onClick: () => setActiveTab('Manage Companies') }] : []),
+          { label: 'Status', onClick: () => setActiveTab('Status') },
           { label: 'Copy Public Link', onClick: sharePublicLink },
           { label: 'Logout', onClick: logout, danger: true }
         ]}
@@ -2606,6 +2848,7 @@ function App() {
       />
       {detailsModal}
       {previewModal}
+{statusViewer}
     </div>
   )
 }
