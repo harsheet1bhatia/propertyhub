@@ -6,7 +6,7 @@ import ImagePreview, { videoPoster } from './ImagePreview'
 import { withUnit } from './unitShare'
 import { backupProperty, toBackupPayload } from './backup'
 import { useTabBrand } from './tabBrand'
-import { buildEditedUrl, prewarm } from './videoEdit'
+import { getEditState, buildEditedUrl, prewarm } from './videoEdit'
 import { uploadToCloudinary } from './cloudinary'
 import { InstallButton, BottomNav, useLiveRefresh, announceChange, cacheGet, cacheSet, cacheClear, lsGet, lsSet, useBrand } from './pwa'
 
@@ -837,19 +837,16 @@ function PropertyToursPanel({ tours, isAdmin, onUpload, onDelete, onRename, onEd
     if (ok) setRenameId(null)
   }
   const [tourSort, setTourSort] = useState('newest')
-  // ----- mute all tour videos (one button) -----
+  // ----- mute one video (button under each video) -----
   const [editBusy, setEditBusy] = useState(false)
-  const muteAllTours = async () => {
-    if (!window.confirm('Mute the sound of ALL videos in ALL property tours? Continue?')) return
+  const muteVideo = async (tour, index) => {
+    const urls = (tour.media_urls || []).map((u, i) => i === index ? buildEditedUrl(u, { mute: true }) : u)
+    if (urls[index] === tour.media_urls[index]) return alert('This video cannot be muted here.')
+    if (!window.confirm('Mute the sound of this video? Continue?')) return
     setEditBusy(true)
-    let changed = 0
-    for (const tour of tours) {
-      const urls = (tour.media_urls || []).map(u => buildEditedUrl(u, { mute: true }))
-      if (urls.some((u, i) => u !== tour.media_urls[i]) && await onEditVideos(tour, urls, true)) changed++
-    }
+    const ok = await onEditVideos(tour, urls)
     setEditBusy(false)
-    tourFilesRef.current = {}
-    alert(changed ? changed + ' tour(s) muted and saved.' : 'All tour videos are already muted.')
+    if (ok) { tourFilesRef.current = {}; alert('Video muted and saved.') }
   }
   const filteredTours = useMemo(() => {
     const q = tourSearch.trim().toLowerCase()
@@ -934,7 +931,6 @@ function PropertyToursPanel({ tours, isAdmin, onUpload, onDelete, onRename, onEd
           <option value="sector">Sector (A-Z)</option>
         </select>
         <button type="button" className="cancel-button" onClick={() => { setTourSearch(''); setTourSort('newest') }}>Reset</button>
-        {isAdmin && onEditVideos && tours.length > 0 && <button type="button" className="cancel-button" disabled={editBusy} onClick={() => muteAllTours()}>🔇 Mute ALL tour videos</button>}
       </div>
 
       {isAdmin && (
@@ -972,6 +968,13 @@ function PropertyToursPanel({ tours, isAdmin, onUpload, onDelete, onRename, onEd
           <div className="property-tour-videos">
             {(tour.media_urls || []).map((url, index) => <div className="property-tour-video" key={`${url}-${index}`}>
               <video src={url} controls playsInline preload="metadata" />
+              {isAdmin && onEditVideos && (
+                <div className="video-edit-row">
+                  {getEditState(url).mute
+                    ? <span className="video-edit-badge">🔇 Muted</span>
+                    : <button type="button" className="cancel-button" disabled={editBusy} onClick={() => muteVideo(tour, index)}>🔇 Mute this video</button>}
+                </div>
+              )}
               <div className="property-tour-actions">
                 <button className="cancel-button" type="button" onClick={() => downloadOne(url, tour.property_number, index)}>Download</button>
                 <button className="cancel-button" type="button" disabled={busyShare === `${tour.property_number}-${index}`} onClick={() => shareOne(url, `Property ${tour.property_number} - ${tour.sector}`, tour.property_number, index)}>{busyShare === `${tour.property_number}-${index}` ? 'Preparing…' : readyShare?.key === `${tour.property_number}-${index}` ? 'Tap again to Share' : 'Share Video'}</button>
