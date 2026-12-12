@@ -1,0 +1,8 @@
+const statusViewer = statusView && liveStatuses.length > 0 && (
+    <StatusViewer statuses={liveStatuses} startIndex={statusView.start} company={statusCompany} accent={statusCompany?.theme_color || '#b08d57'} onSeen={markSeen} onClose={() => setStatusView(null)} canReply={isPublic} messages={myMessages} onSend={sendMyMessage} />
+  )
+  const inboxPanel = isPublic && inboxOpen && (
+    <InboxPanel company={statusCompany} notices={notices} messages={myMessages} onSend={sendMyMessage} onClose={() => setInboxOpen(false)} />
+  )
+
+  

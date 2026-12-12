@@ -352,7 +352,20 @@ function statusAgo(iso) {
   const mins = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000))
   if (mins < 1) return 'Just now'
   if (mins < 60) return `${mins} min ago`
-  return `${Math.floor(mins / 60)} hr ago`
+  const h = Math.floor(mins / 60)
+  return h < 24 ? `${h} hr ago` : `${Math.floor(h / 24)} day ago`
+}
+
+// every phone / browser gets its own anonymous id (used for "viewed by" and for replies)
+function getViewerKey() {
+  try {
+    let k = window.localStorage.getItem('ph_viewer_key')
+    if (!k) {
+      k = (window.crypto && window.crypto.randomUUID) ? window.crypto.randomUUID() : 'v' + Math.random().toString(36).slice(2) + Date.now().toString(36)
+      window.localStorage.setItem('ph_viewer_key', k)
+    }
+    return k
+  } catch { return 'anonymous-viewer' }
 }
 
 // Company logo with a ring: company colour = new, grey = already seen. One segment per status.
@@ -383,13 +396,34 @@ function StatusLogo({ companyInfo, statuses, seen, onOpen }) {
   )
 }
 
-function StatusViewer({ statuses, startIndex = 0, company, accent, onSeen, onClose }) {
+function StatusViewer({ statuses, startIndex = 0, company, accent, onSeen, onClose, canReply, messages = [], onSend }) {
   const [index, setIndex] = useState(Math.min(Math.max(0, startIndex), Math.max(0, statuses.length - 1)))
-  const [paused, setPaused] = useState(false)
+  const [held, setHeld] = useState(false)
+  const [typing, setTyping] = useState(false)
+  const [dragY, setDragY] = useState(0)
+  const [dragging, setDragging] = useState(false)
+  const [muted, setMuted] = useState(false)
+  const [videoDur, setVideoDur] = useState(0)
+  const [reply, setReply] = useState('')
+  const [sending, setSending] = useState(false)
   const pressAt = useRef(0)
+  const touch = useRef(null)
+  const videoRef = useRef(null)
   const current = statuses[index]
+  const isVid = !!current && (current.kind === 'video' || (current.kind === 'photo' && isVideo(current.image_url)))
+  const isText = !!current && current.kind === 'text'
+  const halted = held || typing || dragging
 
-  useEffect(() => { if (current) onSeen?.(current.id) }, [current?.id])
+  useEffect(() => { if (current) onSeen?.(current.id); setVideoDur(0) }, [current?.id])
+
+  // the video plays / pauses together with the progress bar
+  useEffect(() => {
+    const v = videoRef.current
+    if (!v) return
+    if (halted) { v.pause(); return }
+    const p = v.play()
+    if (p && p.catch) p.catch(() => setMuted(true))
+  }, [halted, current?.id, muted, videoDur])
 
   const next = () => { if (index + 1 < statuses.length) setIndex(index + 1); else onClose() }
   const prev = () => setIndex(Math.max(0, index - 1))
@@ -397,6 +431,7 @@ function StatusViewer({ statuses, startIndex = 0, company, accent, onSeen, onClo
 
   useEffect(() => {
     const onKey = (e) => {
+      if (e.target && e.target.tagName === 'INPUT') return
       if (e.key === 'Escape') onClose()
       if (e.key === 'ArrowRight') next()
       if (e.key === 'ArrowLeft') prev()
@@ -405,70 +440,222 @@ function StatusViewer({ statuses, startIndex = 0, company, accent, onSeen, onClo
     return () => window.removeEventListener('keydown', onKey)
   })
 
+  // swipe up (or down) closes the status
+  const onTouchStart = (e) => {
+    if (e.target.closest && e.target.closest('.status-reply')) return
+    const t = e.touches[0]
+    touch.current = { x: t.clientX, y: t.clientY, lock: null }
+  }
+  const onTouchMove = (e) => {
+    const s = touch.current
+    if (!s) return
+    const t = e.touches[0]
+    const dx = t.clientX - s.x
+    const dy = t.clientY - s.y
+    if (s.lock === null && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) s.lock = Math.abs(dy) > Math.abs(dx) ? 'y' : 'x'
+    if (s.lock === 'y') { setDragging(true); setDragY(dy) }
+  }
+  const onTouchEnd = () => {
+    const s = touch.current
+    touch.current = null
+    if (s && s.lock === 'y' && Math.abs(dragY) > 90) { onClose(); return }
+    setDragging(false)
+    setDragY(0)
+  }
+
+  const submit = async (e) => {
+    e.preventDefault()
+    const msg = reply.trim()
+    if (!msg || sending || !onSend) return
+    setSending(true)
+    const ok = await onSend(msg, current.id)
+    setSending(false)
+    if (ok) setReply('')
+  }
+
   if (!current) return null
-  const isText = current.kind === 'text'
-  const seconds = isText ? Math.min(12, Math.max(5, Math.ceil((current.text_content || '').length / 16))) : 6
-  const hold = { onPointerDown: () => { pressAt.current = Date.now(); setPaused(true) }, onPointerUp: () => setPaused(false), onPointerLeave: () => setPaused(false), onPointerCancel: () => setPaused(false) }
+  const seconds = isVid ? videoDur : (isText ? Math.min(12, Math.max(5, Math.ceil((current.text_content || '').length / 16))) : 6)
+  const hold = { onPointerDown: () => { pressAt.current = Date.now(); setHeld(true) }, onPointerUp: () => setHeld(false), onPointerLeave: () => setHeld(false), onPointerCancel: () => setHeld(false) }
+  const thread = messages.filter(m => m.status_id === current.id).slice(-3)
+  const rootStyle = { transform: `translateY(${dragY}px)`, opacity: 1 - Math.min(Math.abs(dragY) / 420, 0.6), transition: dragging ? 'none' : 'transform .2s, opacity .2s' }
 
   return (
-    <div className="status-viewer">
+    <div className="status-viewer" style={rootStyle} onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd} onTouchCancel={onTouchEnd}>
       <div className="status-bars">
         {statuses.map((s, i) => (
           <span className="status-bar" key={s.id}>
-            <i key={i === index ? `run${index}` : `s${i}`} className={i < index ? 'done' : i === index ? 'run' : ''}
-              style={i === index ? { animationDuration: `${seconds}s`, animationPlayState: paused ? 'paused' : 'running' } : undefined}
-              onAnimationEnd={i === index ? next : undefined} />
+            <i key={i === index ? `run${index}` : `s${i}`} className={i < index ? 'done' : (i === index && seconds > 0) ? 'run' : ''}
+              style={i === index && seconds > 0 ? { animationDuration: `${seconds}s`, animationPlayState: halted ? 'paused' : 'running' } : undefined}
+              onAnimationEnd={i === index && !isVid ? next : undefined} />
           </span>
         ))}
       </div>
       <div className="status-head">
         {company?.logo_url ? <img src={company.logo_url} alt="" /> : <span className="status-head-mono">{(company?.name || 'P').slice(0, 1)}</span>}
         <div><strong>{company?.name || 'Status'}</strong><small>{statusAgo(current.created_at)}</small></div>
+        {isVid && <button type="button" className="status-close" onClick={() => setMuted(m => !m)} aria-label="Sound">{muted ? '🔇' : '🔊'}</button>}
         <button type="button" className="status-close" onClick={onClose} aria-label="Close">×</button>
       </div>
       <div className={`status-body ${isText ? 'is-text' : 'is-photo'}`} style={isText ? { background: current.bg_color || accent } : undefined} {...hold}>
         {isText
           ? <p className="status-text">{current.text_content}</p>
           : <>
-            <img src={thumb(current.image_url, 1080)} alt="Status" draggable={false} />
+            {isVid
+              ? <video key={current.id} ref={videoRef} src={current.image_url} playsInline autoPlay muted={muted} preload="auto"
+                onLoadedMetadata={e => setVideoDur(e.currentTarget.duration || 0)} onEnded={next} />
+              : <img src={thumb(current.image_url, 1080)} alt="Status" draggable={false} />}
             {current.text_content && <p className="status-caption">{current.text_content}</p>}
           </>}
         <button type="button" className="status-tap status-tap-left" onClick={tap(prev)} aria-label="Previous" />
         <button type="button" className="status-tap status-tap-right" onClick={tap(next)} aria-label="Next" />
       </div>
+      {canReply && (
+        <>
+          {thread.length > 0 && (
+            <div className="status-thread">
+              {thread.map(m => <p key={m.id} className={m.from_admin ? 'them' : 'me'}>{m.message}</p>)}
+            </div>
+          )}
+          <form className="status-reply" onSubmit={submit}>
+            <input value={reply} maxLength={500} placeholder="Reply to this status…" onChange={e => setReply(e.target.value)} onFocus={() => setTyping(true)} onBlur={() => setTyping(false)} />
+            <button type="submit" disabled={sending || !reply.trim()}>{sending ? '…' : 'Send'}</button>
+          </form>
+        </>
+      )}
     </div>
   )
 }
 
-// Admin: post a text / photo status, see the live ones, delete
-function StatusManager({ accent, statuses, posting, onPost, onDelete, onPreview }) {
+// Viewer app: notices from the company + chat with the company
+function InboxPanel({ company, notices, messages, onSend, onClose }) {
+  const [tab, setTab] = useState(notices.length || !messages.length ? 'notices' : 'messages')
+  const [text, setText] = useState('')
+  const [sending, setSending] = useState(false)
+  const endRef = useRef(null)
+  useEffect(() => { if (tab === 'messages' && endRef.current && endRef.current.scrollIntoView) endRef.current.scrollIntoView({ block: 'end' }) }, [tab, messages.length])
+  const when = (iso) => new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
+  const submit = async (e) => {
+    e.preventDefault()
+    const msg = text.trim()
+    if (!msg || sending) return
+    setSending(true)
+    const ok = await onSend(msg, null)
+    setSending(false)
+    if (ok) setText('')
+  }
+  return (
+    <div className="inbox-overlay" onClick={onClose}>
+      <section className="inbox-sheet" onClick={e => e.stopPropagation()}>
+        <header className="inbox-head">
+          <strong>{company?.name || 'Updates'}</strong>
+          <button type="button" className="inbox-close" onClick={onClose} aria-label="Close">×</button>
+        </header>
+        <div className="inbox-tabs">
+          <button type="button" className={tab === 'notices' ? 'on' : ''} onClick={() => setTab('notices')}>🔔 Notices ({notices.length})</button>
+          <button type="button" className={tab === 'messages' ? 'on' : ''} onClick={() => setTab('messages')}>💬 Messages ({messages.length})</button>
+        </div>
+        {tab === 'notices' ? (
+          <div className="inbox-list">
+            {!notices.length && <p className="inbox-empty">No notices yet.</p>}
+            {notices.map(n => (
+              <article className="inbox-notice" key={n.id}>
+                <strong>{n.title}</strong>
+                {n.body && <p>{n.body}</p>}
+                <small>{when(n.created_at)}</small>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <>
+            <div className="inbox-list inbox-chat">
+              {!messages.length && <p className="inbox-empty">No messages yet. Reply to a status or write below.</p>}
+              {messages.map(m => (
+                <div key={m.id} className={`inbox-bubble ${m.from_admin ? 'them' : 'me'}`}>
+                  {m.status_label && m.status_label !== 'Chat' && <small>on: {m.status_label}</small>}
+                  <p>{m.message}</p>
+                  <small>{when(m.created_at)}</small>
+                </div>
+              ))}
+              <div ref={endRef} />
+            </div>
+            <form className="inbox-form" onSubmit={submit}>
+              <input value={text} maxLength={500} placeholder="Write a message…" onChange={e => setText(e.target.value)} />
+              <button type="submit" disabled={sending || !text.trim()}>{sending ? '…' : 'Send'}</button>
+            </form>
+          </>
+        )}
+      </section>
+    </div>
+  )
+}
+
+// Admin: post status (text / photos / videos), see viewers, send notices, chat with viewers
+function StatusManager({ accent, statuses, views = {}, notices = [], replies = [], posting, onPost, onDelete, onPreview, onSendNotice, onDeleteNotice, onAdminReply, onRefresh }) {
   const [mode, setMode] = useState('text')
   const [text, setText] = useState('')
   const [color, setColor] = useState('')
-  const [file, setFile] = useState(null)
+  const [files, setFiles] = useState([])
+  const [fileKey, setFileKey] = useState(0)
+  const [openViews, setOpenViews] = useState(null)
+  const [noticeTitle, setNoticeTitle] = useState('')
+  const [noticeBody, setNoticeBody] = useState('')
+  const [noticeBusy, setNoticeBusy] = useState(false)
+  const [openConv, setOpenConv] = useState(null)
+  const [draft, setDraft] = useState('')
+  const [replyBusy, setReplyBusy] = useState(false)
   const bg = color || accent || '#176b42'
+
+  const convs = useMemo(() => {
+    const map = new Map()
+    replies.forEach(r => {
+      const c = map.get(r.viewer_key) || { viewerKey: r.viewer_key, viewerName: '', msgs: [] }
+      if (!r.from_admin && r.viewer_name) c.viewerName = r.viewer_name
+      c.msgs.push(r)
+      map.set(r.viewer_key, c)
+    })
+    return [...map.values()]
+      .map(c => ({ ...c, last: c.msgs[c.msgs.length - 1] }))
+      .map(c => ({ ...c, needsReply: !c.last.from_admin }))
+      .sort((a, b) => new Date(b.last.created_at) - new Date(a.last.created_at))
+  }, [replies])
+  const waiting = convs.filter(c => c.needsReply).length
 
   const submit = async (e) => {
     e.preventDefault()
     if (mode === 'text' && !text.trim()) return alert('Write something for the status.')
-    if (mode === 'photo' && !file) return alert('Choose a photo for the status.')
-    const ok = await onPost({ kind: mode, text: text.trim(), color: mode === 'text' ? bg : '', file })
-    if (ok) { setText(''); setFile(null); e.target.reset?.() }
+    if (mode === 'media' && !files.length) return alert('Choose at least one photo or video.')
+    const ok = await onPost({ mode, text: text.trim(), color: bg, files })
+    if (ok) { setText(''); setFiles([]); setFileKey(k => k + 1) }
+  }
+  const sendNotice = async (e) => {
+    e.preventDefault()
+    if (!noticeTitle.trim()) return alert('Write the notification title.')
+    setNoticeBusy(true)
+    const ok = await onSendNotice({ title: noticeTitle.trim(), body: noticeBody.trim() })
+    setNoticeBusy(false)
+    if (ok) { setNoticeTitle(''); setNoticeBody('') }
+  }
+  const sendReply = async (conv) => {
+    const msg = draft.trim()
+    if (!msg || replyBusy) return
+    setReplyBusy(true)
+    const ok = await onAdminReply({ viewerKey: conv.viewerKey, viewerName: conv.viewerName, statusId: conv.last.status_id, statusLabel: conv.last.status_label }, msg)
+    setReplyBusy(false)
+    if (ok) setDraft('')
   }
 
   return (
     <div className="property-section">
       <div className="section-heading">
-        <div><h2>Status</h2><p>Post a text or photo status. Viewers see it on the company logo for 24 hours.</p></div>
+        <div><h2>Status</h2><p>Post text, photos or videos. Viewers see them on the company logo for 24 hours.</p></div>
         <span className="count">{statuses.length} live</span>
       </div>
 
       <form className="status-compose" onSubmit={submit}>
         <div className="status-mode">
           <button type="button" className={`unit-chip ${mode === 'text' ? 'on' : ''}`} onClick={() => setMode('text')}>✎ Text</button>
-          <button type="button" className={`unit-chip ${mode === 'photo' ? 'on' : ''}`} onClick={() => setMode('photo')}>🖼 Photo</button>
+          <button type="button" className={`unit-chip ${mode === 'media' ? 'on' : ''}`} onClick={() => setMode('media')}>🖼 Photos / Videos</button>
         </div>
-
         {mode === 'text' ? (
           <>
             <div className="status-preview" style={{ background: bg }}><p>{text || 'Your status text…'}</p></div>
@@ -481,29 +668,89 @@ function StatusManager({ accent, statuses, posting, onPost, onDelete, onPreview 
           </>
         ) : (
           <>
-            <input type="file" accept="image/*" onChange={e => setFile(e.target.files?.[0] || null)} />
-            <textarea rows="2" maxLength={200} placeholder="Caption (optional)" value={text} onChange={e => setText(e.target.value)} />
+            <input key={fileKey} type="file" multiple accept="image/*,video/*" onChange={e => setFiles(Array.from(e.target.files || []))} />
+            <small>{files.length ? `${files.length} file(s) selected, each one becomes its own status.` : 'You can select many photos and videos together (videos: up to ~30 seconds work best).'}</small>
+            <textarea rows="2" maxLength={200} placeholder="Caption (optional, shown on every selected file)" value={text} onChange={e => setText(e.target.value)} />
           </>
         )}
-
         <button className="add-button" type="submit" disabled={posting}>{posting ? 'Posting…' : 'Post Status'}</button>
       </form>
 
       <div className="status-list">
         {!statuses.length && <div className="tour-empty-state">No live status. Post one above.</div>}
-        {statuses.map((s, i) => (
-          <div className="status-row" key={s.id}>
-            {s.kind === 'photo'
-              ? <img src={thumb(s.image_url, 160)} alt="" />
-              : <span className="status-swatch" style={{ background: s.bg_color || accent }}>Aa</span>}
-            <div className="status-row-text">
-              <strong>{s.text_content ? (s.text_content.length > 60 ? s.text_content.slice(0, 60) + '…' : s.text_content) : 'Photo status'}</strong>
-              <small>Posted {statusAgo(s.created_at)} · disappears in {Math.max(1, Math.ceil((new Date(s.expires_at).getTime() - Date.now()) / 3600000))} hr</small>
+        {statuses.map((s, i) => {
+          const vs = views[s.id] || []
+          const vid = s.kind === 'video' || (s.kind === 'photo' && isVideo(s.image_url))
+          const poster = vid ? videoPoster(s.image_url) : null
+          return (
+            <div className="status-row" key={s.id}>
+              {s.kind === 'text'
+                ? <span className="status-swatch" style={{ background: s.bg_color || accent }}>Aa</span>
+                : (vid && !poster) ? <span className="status-swatch" style={{ background: '#111' }}>▶</span>
+                  : <img src={vid ? poster : thumb(s.image_url, 160)} alt="" />}
+              <div className="status-row-text">
+                <strong>{s.text_content ? (s.text_content.length > 60 ? s.text_content.slice(0, 60) + '…' : s.text_content) : (vid ? 'Video status' : 'Photo status')}</strong>
+                <small>Posted {statusAgo(s.created_at)} · disappears in {Math.max(1, Math.ceil((new Date(s.expires_at).getTime() - Date.now()) / 3600000))} hr</small>
+                <button type="button" className="status-views-link" onClick={() => setOpenViews(openViews === s.id ? null : s.id)}>👁 {vs.length} {vs.length === 1 ? 'viewer' : 'viewers'}</button>
+              </div>
+              <button type="button" className="cancel-button" onClick={() => onPreview(i)}>Preview</button>
+              <button type="button" className="cancel-button danger-button" onClick={() => onDelete(s)}>Delete</button>
+              {openViews === s.id && (
+                <div className="status-viewers">
+                  {!vs.length && <small>No one has viewed this yet.</small>}
+                  {vs.map((v, k) => <span key={k}>{v.viewer_name || 'Guest'} <small>{statusAgo(v.viewed_at)}</small></span>)}
+                </div>
+              )}
             </div>
-            <button type="button" className="cancel-button" onClick={() => onPreview(i)}>Preview</button>
-            <button type="button" className="cancel-button danger-button" onClick={() => onDelete(s)}>Delete</button>
+          )
+        })}
+      </div>
+
+      <div className="status-block">
+        <div className="section-heading"><div><h2>Messages</h2><p>Viewers reply on your status. {waiting ? waiting + ' waiting for your reply.' : 'Nothing waiting.'}</p></div>
+          <button type="button" className="cancel-button" onClick={onRefresh}>↻ Refresh</button></div>
+        {!convs.length && <div className="tour-empty-state">No messages yet.</div>}
+        {convs.map(c => (
+          <div className={`conv ${c.needsReply ? 'needs' : ''}`} key={c.viewerKey}>
+            <button type="button" className="conv-head" onClick={() => { setOpenConv(openConv === c.viewerKey ? null : c.viewerKey); setDraft('') }}>
+              <strong>{c.viewerName || 'Guest'}</strong>
+              <span>{c.last.message.length > 50 ? c.last.message.slice(0, 50) + '…' : c.last.message}</span>
+              {c.needsReply && <b>Reply</b>}
+            </button>
+            {openConv === c.viewerKey && (
+              <div className="conv-body">
+                {c.msgs.map(m => (
+                  <div key={m.id} className={`inbox-bubble ${m.from_admin ? 'me' : 'them'}`}>
+                    {m.status_label && m.status_label !== 'Chat' && <small>on: {m.status_label}</small>}
+                    <p>{m.message}</p>
+                    <small>{statusAgo(m.created_at)}</small>
+                  </div>
+                ))}
+                <div className="inbox-form">
+                  <input value={draft} maxLength={500} placeholder="Write a reply…" onChange={e => setDraft(e.target.value)} />
+                  <button type="button" disabled={replyBusy || !draft.trim()} onClick={() => sendReply(c)}>{replyBusy ? '…' : 'Send'}</button>
+                </div>
+              </div>
+            )}
           </div>
         ))}
+      </div>
+
+      <div className="status-block">
+        <div className="section-heading"><div><h2>Send notification</h2><p>Shows on the 🔔 bell of everyone who uses your link (new property, new rent, offers).</p></div></div>
+        <form className="status-compose" onSubmit={sendNotice}>
+          <input value={noticeTitle} maxLength={80} placeholder="Title (e.g. New 1BHK in Sector 50)" onChange={e => setNoticeTitle(e.target.value)} />
+          <textarea rows="2" maxLength={300} placeholder="Message (optional)" value={noticeBody} onChange={e => setNoticeBody(e.target.value)} />
+          <button className="add-button" type="submit" disabled={noticeBusy}>{noticeBusy ? 'Sending…' : 'Send Notification'}</button>
+        </form>
+        <div className="status-list">
+          {notices.map(n => (
+            <div className="status-row" key={n.id}>
+              <div className="status-row-text"><strong>{n.title}</strong>{n.body && <small>{n.body}</small>}<small>{statusAgo(n.created_at)}</small></div>
+              <button type="button" className="cancel-button danger-button" onClick={() => onDeleteNotice(n)}>Delete</button>
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   )
@@ -1240,6 +1487,14 @@ function App() {
   const [statuses, setStatuses] = useState([])
   const [statusPosting, setStatusPosting] = useState(false)
   const [statusView, setStatusView] = useState(null)
+  const [statusViews, setStatusViews] = useState({})
+  const [adminReplies, setAdminReplies] = useState([])
+  const [notices, setNotices] = useState([])
+  const [myMessages, setMyMessages] = useState([])
+  const [inboxOpen, setInboxOpen] = useState(false)
+  const [inboxSeen, setInboxSeen] = useState(() => {
+    try { return JSON.parse(window.localStorage.getItem('ph_inbox_seen') || '{}') } catch { return {} }
+  })
   const [seenIds, setSeenIds] = useState(() => {
     try { return new Set(JSON.parse(window.localStorage.getItem('ph_seen_status') || '[]')) } catch { return new Set() }
   })
@@ -1443,42 +1698,70 @@ function App() {
     return () => { active = false }
   }, [])
 
-  /* ---------- Status updates (24 hours) ---------- */
+  /* ---------- Status, notices and messages ---------- */
+  const recordedRef = useRef(new Set())
   useEffect(() => {
     if (isClientShare) return undefined
     let active = true
     if (isPublic) {
-      supabase.rpc('get_public_company_statuses', { p_company_slug: companySlug }).then(({ data, error }) => {
-        if (!active || error) return // table not created yet: simply no status
-        setStatuses(data || [])
-      })
+      supabase.rpc('get_public_company_statuses', { p_company_slug: companySlug }).then(({ data, error }) => { if (active && !error) setStatuses(data || []) })
+      supabase.rpc('get_public_company_notices', { p_company_slug: companySlug }).then(({ data, error }) => { if (active && !error) setNotices(data || []) })
+      supabase.rpc('get_my_status_messages', { p_company_slug: companySlug, p_viewer_key: getViewerKey() }).then(({ data, error }) => { if (active && !error) setMyMessages(data || []) })
     } else if (role && activeCompanyId) {
       const nowIso = new Date().toISOString()
       supabase.from('company_statuses').delete().eq('company_id', activeCompanyId).lt('expires_at', nowIso).then(() => {})
       supabase.from('company_statuses').select('*').eq('company_id', activeCompanyId).gt('expires_at', nowIso).order('created_at', { ascending: true })
-        .then(({ data, error }) => {
+        .then(async ({ data, error }) => {
           if (!active || error) return
           setStatuses(data || [])
+          const ids = (data || []).map(s => s.id)
+          if (!ids.length) { setStatusViews({}); return }
+          const res = await supabase.from('company_status_views').select('status_id,viewer_name,viewed_at').in('status_id', ids).order('viewed_at', { ascending: false })
+          if (!active || res.error) return
+          const map = {}
+          ;(res.data || []).forEach(v => { (map[v.status_id] = map[v.status_id] || []).push(v) })
+          setStatusViews(map)
         })
+      supabase.from('company_notices').select('*').eq('company_id', activeCompanyId).order('created_at', { ascending: false }).limit(30)
+        .then(({ data, error }) => { if (active && !error) setNotices(data || []) })
+      supabase.from('company_status_replies').select('*').eq('company_id', activeCompanyId).order('created_at', { ascending: true }).limit(500)
+        .then(({ data, error }) => { if (active && !error) setAdminReplies(data || []) })
     }
     return () => { active = false }
   }, [role, activeCompanyId, refreshTick])
 
   const liveStatuses = useMemo(() => statuses.filter(s => new Date(s.expires_at).getTime() > Date.now()), [statuses, refreshTick])
-  const markSeen = (id) => setSeenIds(prev => {
-    if (prev.has(id)) return prev
-    const next = new Set(prev)
-    next.add(id)
-    try { window.localStorage.setItem('ph_seen_status', JSON.stringify([...next].slice(-300))) } catch {}
-    return next
-  })
+  const markSeen = (id) => {
+    setSeenIds(prev => {
+      if (prev.has(id)) return prev
+      const next = new Set(prev)
+      next.add(id)
+      try { window.localStorage.setItem('ph_seen_status', JSON.stringify([...next].slice(-300))) } catch {}
+      return next
+    })
+    if (isPublic && !recordedRef.current.has(id)) {
+      recordedRef.current.add(id)
+      supabase.rpc('record_status_view', { p_status_id: id, p_viewer_key: getViewerKey(), p_viewer_name: brokerDisplayName.trim() }).then(() => {})
+    }
+  }
   const openStatus = () => {
     if (!liveStatuses.length) return
     const first = liveStatuses.findIndex(s => !seenIds.has(s.id))
     setStatusView({ start: first === -1 ? 0 : first })
   }
+  const unreadNotices = notices.filter(n => new Date(n.created_at).getTime() > (inboxSeen.notice || 0)).length
+  const unreadMessages = myMessages.filter(m => m.from_admin && new Date(m.created_at).getTime() > (inboxSeen.msg || 0)).length
+  const inboxCount = unreadNotices + unreadMessages
+  const openInbox = () => {
+    const t = Date.now()
+    const nextSeen = { notice: t, msg: t }
+    setInboxSeen(nextSeen)
+    try { window.localStorage.setItem('ph_inbox_seen', JSON.stringify(nextSeen)) } catch {}
+    setInboxOpen(true)
+  }
 
-  /* ---------- Load properties for the active company ---------- */
+  
+/* ---------- Load properties for the active company ---------- */
   useEffect(() => {
     if (isPublic) return
     if (!role || !activeCompanyId) { setProperties([]); return }
@@ -2232,16 +2515,24 @@ function App() {
     return true
   }
 
-  const postStatus = async ({ kind, text, color, file }) => {
+  const postStatus = async ({ mode, text, color, files }) => {
     if (!isAdmin || !activeCompanyId || statusPosting) return false
     setStatusPosting(true)
     try {
-      const image_url = kind === 'photo' ? await uploadToCloudinary(file) : null
-      const { data, error } = await supabase.from('company_statuses')
-        .insert({ company_id: activeCompanyId, kind, text_content: text || null, image_url, bg_color: color || null })
-        .select('*').single()
-      if (error) throw error
-      setStatuses(prev => [...prev, data])
+      const rows = []
+      if (mode === 'text') {
+        rows.push({ kind: 'text', text_content: text, image_url: null, bg_color: color || null })
+      } else {
+        const urls = await Promise.all(files.map(file => uploadToCloudinary(file)))
+        files.forEach((file, i) => rows.push({ kind: (file.type || '').startsWith('video/') ? 'video' : 'photo', text_content: text || null, image_url: urls[i], bg_color: null }))
+      }
+      const saved = []
+      for (const row of rows) { // one by one, so they keep the order you picked
+        const { data, error } = await supabase.from('company_statuses').insert({ ...row, company_id: activeCompanyId }).select('*').single()
+        if (error) throw error
+        saved.push(data)
+      }
+      setStatuses(prev => [...prev, ...saved])
       announceChange(liveSlug)
       return true
     } catch (error) {
@@ -2260,7 +2551,47 @@ function App() {
     announceChange(liveSlug)
   }
 
-  const renamePropertyTour = async (tour, { propertyNumber, sector }) => {
+  const sendNotice = async ({ title, body }) => {
+    if (!isAdmin || !activeCompanyId) return false
+    const { data, error } = await supabase.from('company_notices').insert({ company_id: activeCompanyId, title, body: body || null }).select('*').single()
+    if (error) { alert('Could not send notification: ' + error.message); return false }
+    setNotices(prev => [data, ...prev])
+    announceChange(liveSlug)
+    return true
+  }
+
+  const deleteNotice = async (notice) => {
+    if (!isAdmin || !window.confirm('Delete this notification?')) return
+    const { error } = await supabase.from('company_notices').delete().eq('id', notice.id)
+    if (error) return alert('Could not delete: ' + error.message)
+    setNotices(prev => prev.filter(n => n.id !== notice.id))
+    announceChange(liveSlug)
+  }
+
+  const adminSendReply = async (conv, message) => {
+    if (!isAdmin || !activeCompanyId) return false
+    const { data, error } = await supabase.from('company_status_replies').insert({
+      company_id: activeCompanyId, status_id: conv.statusId || null, status_label: conv.statusLabel || null,
+      viewer_key: conv.viewerKey, viewer_name: conv.viewerName || null, from_admin: true, message
+    }).select('*').single()
+    if (error) { alert('Could not send reply: ' + error.message); return false }
+    setAdminReplies(prev => [...prev, data])
+    return true
+  }
+
+  const sendMyMessage = async (message, statusId = null) => {
+    const { error } = await supabase.rpc('send_status_reply', {
+      p_company_slug: companySlug, p_status_id: statusId, p_viewer_key: getViewerKey(),
+      p_viewer_name: brokerDisplayName.trim(), p_message: message
+    })
+    if (error) { alert('Could not send: ' + error.message); return false }
+    const res = await supabase.rpc('get_my_status_messages', { p_company_slug: companySlug, p_viewer_key: getViewerKey() })
+    if (!res.error) setMyMessages(res.data || [])
+    return true
+  }
+
+  
+const renamePropertyTour = async (tour, { propertyNumber, sector }) => {
     if (!isAdmin) return false
     const { data, error } = await supabase.from('property_tours')
       .update({ property_number: propertyNumber, sector })
@@ -2298,10 +2629,14 @@ function App() {
 
   const statusCompany = isPublic ? companyInfo : (isSuperAdmin ? companies.find(c => c.id === activeCompanyId) : companyInfo)
   const statusViewer = statusView && liveStatuses.length > 0 && (
-    <StatusViewer statuses={liveStatuses} startIndex={statusView.start} company={statusCompany} accent={statusCompany?.theme_color || '#b08d57'} onSeen={markSeen} onClose={() => setStatusView(null)} />
+    <StatusViewer statuses={liveStatuses} startIndex={statusView.start} company={statusCompany} accent={statusCompany?.theme_color || '#b08d57'} onSeen={markSeen} onClose={() => setStatusView(null)} canReply={isPublic} messages={myMessages} onSend={sendMyMessage} />
+  )
+  const inboxPanel = isPublic && inboxOpen && (
+    <InboxPanel company={statusCompany} notices={notices} messages={myMessages} onSend={sendMyMessage} onClose={() => setInboxOpen(false)} />
   )
 
-  const pagination = (
+  
+const pagination = (
     <Pagination
       currentPage={safePage}
       totalPages={totalPages}
@@ -2357,6 +2692,7 @@ function App() {
                 <div className="public-brand-lockup"><StatusLogo companyInfo={companyInfo} statuses={liveStatuses} seen={seenIds} onOpen={openStatus} /><div className="public-brand-text"><h1>{companyInfo?.name || 'PROPERTY LISTINGS'}</h1></div></div>
                 <div className="public-header-actions"><div className="broker-share-name-field"><label htmlFor="broker-display-name">Your Name (shown to clients)</label><input id="broker-display-name" type="text" value={brokerDisplayName} onChange={e => { const value = e.target.value; setBrokerDisplayName(value); try { window.localStorage.setItem('propertyhub_broker_display_name', value) } catch {} }} placeholder="Enter your name" maxLength={60} /></div>
                 <InstallButton />
+                <button type="button" className="inbox-bell" onClick={openInbox} aria-label="Notifications and messages">🔔{inboxCount > 0 && <b>{inboxCount > 9 ? '9+' : inboxCount}</b>}</button>
                 <button type="button" className="client-share-button client-share-all-button" onClick={() => shareClientLink(null)}>Share All Properties</button>
                   <span className="count">{properties.length} properties · {propertyTours.length} property tours</span>
                 </div>
@@ -2367,6 +2703,7 @@ function App() {
               <div className="public-brand-lockup"><StatusLogo companyInfo={companyInfo} statuses={liveStatuses} seen={seenIds} onOpen={openStatus} /><div className="public-brand-text"><h1>{companyInfo?.name || 'PROPERTY LISTINGS'}</h1></div></div>
               <div className="public-header-actions"><div className="broker-share-name-field"><label htmlFor="broker-display-name">Your Name (shown to clients)</label><input id="broker-display-name" type="text" value={brokerDisplayName} onChange={e => { const value = e.target.value; setBrokerDisplayName(value); try { window.localStorage.setItem('propertyhub_broker_display_name', value) } catch {} }} placeholder="Enter your name" maxLength={60} /></div>
                 <InstallButton />
+                <button type="button" className="inbox-bell" onClick={openInbox} aria-label="Notifications and messages">🔔{inboxCount > 0 && <b>{inboxCount > 9 ? '9+' : inboxCount}</b>}</button>
                 <button type="button" className="client-share-button client-share-all-button" onClick={() => shareClientLink(null)}>Share All Properties</button>
                 <span className="count">{properties.length} properties</span>
               </div>
@@ -2382,6 +2719,7 @@ function App() {
             {detailsModal}
             {previewModal}
 {statusViewer}
+{inboxPanel}
             <footer className="app-footer">Contact Harsheet for Any Update · <a href="tel:7717463674">7717463674</a><small className="ph-version" style={{ opacity: 0.5 }}> · v6</small></footer>
           </section>
         </main>
@@ -2500,7 +2838,7 @@ function App() {
 
         <section className="content">
           {activeTab === 'Status' ? (
-            <StatusManager accent={statusCompany?.theme_color || '#176b42'} statuses={liveStatuses} posting={statusPosting} onPost={postStatus} onDelete={deleteStatus} onPreview={(i) => setStatusView({ start: i })} />
+            <StatusManager accent={statusCompany?.theme_color || '#176b42'} statuses={liveStatuses} views={statusViews} notices={notices} replies={adminReplies} posting={statusPosting} onPost={postStatus} onDelete={deleteStatus} onPreview={(i) => setStatusView({ start: i })} onSendNotice={sendNotice} onDeleteNotice={deleteNotice} onAdminReply={adminSendReply} onRefresh={() => setRefreshTick(t => t + 1)} />
           ) : activeTab === 'Property Tours' ? (
             <PropertyToursPanel tours={propertyTours} isAdmin={isAdmin} onUpload={uploadPropertyTour} onDelete={deletePropertyTour} onRename={renamePropertyTour} onEditVideos={editTourVideos} uploading={tourUploading} />
           ) : activeTab === 'Manage Companies' && isSuperAdmin ? (
@@ -2849,6 +3187,7 @@ function App() {
       {detailsModal}
       {previewModal}
 {statusViewer}
+{inboxPanel}
     </div>
   )
 }

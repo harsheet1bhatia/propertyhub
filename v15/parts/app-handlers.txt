@@ -1,0 +1,76 @@
+const postStatus = async ({ mode, text, color, files }) => {
+    if (!isAdmin || !activeCompanyId || statusPosting) return false
+    setStatusPosting(true)
+    try {
+      const rows = []
+      if (mode === 'text') {
+        rows.push({ kind: 'text', text_content: text, image_url: null, bg_color: color || null })
+      } else {
+        const urls = await Promise.all(files.map(file => uploadToCloudinary(file)))
+        files.forEach((file, i) => rows.push({ kind: (file.type || '').startsWith('video/') ? 'video' : 'photo', text_content: text || null, image_url: urls[i], bg_color: null }))
+      }
+      const saved = []
+      for (const row of rows) { // one by one, so they keep the order you picked
+        const { data, error } = await supabase.from('company_statuses').insert({ ...row, company_id: activeCompanyId }).select('*').single()
+        if (error) throw error
+        saved.push(data)
+      }
+      setStatuses(prev => [...prev, ...saved])
+      announceChange(liveSlug)
+      return true
+    } catch (error) {
+      alert('Could not post status: ' + error.message)
+      return false
+    } finally {
+      setStatusPosting(false)
+    }
+  }
+
+  const deleteStatus = async (status) => {
+    if (!isAdmin || !window.confirm('Delete this status?')) return
+    const { error } = await supabase.from('company_statuses').delete().eq('id', status.id)
+    if (error) return alert('Could not delete status: ' + error.message)
+    setStatuses(prev => prev.filter(s => s.id !== status.id))
+    announceChange(liveSlug)
+  }
+
+  const sendNotice = async ({ title, body }) => {
+    if (!isAdmin || !activeCompanyId) return false
+    const { data, error } = await supabase.from('company_notices').insert({ company_id: activeCompanyId, title, body: body || null }).select('*').single()
+    if (error) { alert('Could not send notification: ' + error.message); return false }
+    setNotices(prev => [data, ...prev])
+    announceChange(liveSlug)
+    return true
+  }
+
+  const deleteNotice = async (notice) => {
+    if (!isAdmin || !window.confirm('Delete this notification?')) return
+    const { error } = await supabase.from('company_notices').delete().eq('id', notice.id)
+    if (error) return alert('Could not delete: ' + error.message)
+    setNotices(prev => prev.filter(n => n.id !== notice.id))
+    announceChange(liveSlug)
+  }
+
+  const adminSendReply = async (conv, message) => {
+    if (!isAdmin || !activeCompanyId) return false
+    const { data, error } = await supabase.from('company_status_replies').insert({
+      company_id: activeCompanyId, status_id: conv.statusId || null, status_label: conv.statusLabel || null,
+      viewer_key: conv.viewerKey, viewer_name: conv.viewerName || null, from_admin: true, message
+    }).select('*').single()
+    if (error) { alert('Could not send reply: ' + error.message); return false }
+    setAdminReplies(prev => [...prev, data])
+    return true
+  }
+
+  const sendMyMessage = async (message, statusId = null) => {
+    const { error } = await supabase.rpc('send_status_reply', {
+      p_company_slug: companySlug, p_status_id: statusId, p_viewer_key: getViewerKey(),
+      p_viewer_name: brokerDisplayName.trim(), p_message: message
+    })
+    if (error) { alert('Could not send: ' + error.message); return false }
+    const res = await supabase.rpc('get_my_status_messages', { p_company_slug: companySlug, p_viewer_key: getViewerKey() })
+    if (!res.error) setMyMessages(res.data || [])
+    return true
+  }
+
+  

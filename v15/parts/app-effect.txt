@@ -1,0 +1,63 @@
+/* ---------- Status, notices and messages ---------- */
+  const recordedRef = useRef(new Set())
+  useEffect(() => {
+    if (isClientShare) return undefined
+    let active = true
+    if (isPublic) {
+      supabase.rpc('get_public_company_statuses', { p_company_slug: companySlug }).then(({ data, error }) => { if (active && !error) setStatuses(data || []) })
+      supabase.rpc('get_public_company_notices', { p_company_slug: companySlug }).then(({ data, error }) => { if (active && !error) setNotices(data || []) })
+      supabase.rpc('get_my_status_messages', { p_company_slug: companySlug, p_viewer_key: getViewerKey() }).then(({ data, error }) => { if (active && !error) setMyMessages(data || []) })
+    } else if (role && activeCompanyId) {
+      const nowIso = new Date().toISOString()
+      supabase.from('company_statuses').delete().eq('company_id', activeCompanyId).lt('expires_at', nowIso).then(() => {})
+      supabase.from('company_statuses').select('*').eq('company_id', activeCompanyId).gt('expires_at', nowIso).order('created_at', { ascending: true })
+        .then(async ({ data, error }) => {
+          if (!active || error) return
+          setStatuses(data || [])
+          const ids = (data || []).map(s => s.id)
+          if (!ids.length) { setStatusViews({}); return }
+          const res = await supabase.from('company_status_views').select('status_id,viewer_name,viewed_at').in('status_id', ids).order('viewed_at', { ascending: false })
+          if (!active || res.error) return
+          const map = {}
+          ;(res.data || []).forEach(v => { (map[v.status_id] = map[v.status_id] || []).push(v) })
+          setStatusViews(map)
+        })
+      supabase.from('company_notices').select('*').eq('company_id', activeCompanyId).order('created_at', { ascending: false }).limit(30)
+        .then(({ data, error }) => { if (active && !error) setNotices(data || []) })
+      supabase.from('company_status_replies').select('*').eq('company_id', activeCompanyId).order('created_at', { ascending: true }).limit(500)
+        .then(({ data, error }) => { if (active && !error) setAdminReplies(data || []) })
+    }
+    return () => { active = false }
+  }, [role, activeCompanyId, refreshTick])
+
+  const liveStatuses = useMemo(() => statuses.filter(s => new Date(s.expires_at).getTime() > Date.now()), [statuses, refreshTick])
+  const markSeen = (id) => {
+    setSeenIds(prev => {
+      if (prev.has(id)) return prev
+      const next = new Set(prev)
+      next.add(id)
+      try { window.localStorage.setItem('ph_seen_status', JSON.stringify([...next].slice(-300))) } catch {}
+      return next
+    })
+    if (isPublic && !recordedRef.current.has(id)) {
+      recordedRef.current.add(id)
+      supabase.rpc('record_status_view', { p_status_id: id, p_viewer_key: getViewerKey(), p_viewer_name: brokerDisplayName.trim() }).then(() => {})
+    }
+  }
+  const openStatus = () => {
+    if (!liveStatuses.length) return
+    const first = liveStatuses.findIndex(s => !seenIds.has(s.id))
+    setStatusView({ start: first === -1 ? 0 : first })
+  }
+  const unreadNotices = notices.filter(n => new Date(n.created_at).getTime() > (inboxSeen.notice || 0)).length
+  const unreadMessages = myMessages.filter(m => m.from_admin && new Date(m.created_at).getTime() > (inboxSeen.msg || 0)).length
+  const inboxCount = unreadNotices + unreadMessages
+  const openInbox = () => {
+    const t = Date.now()
+    const nextSeen = { notice: t, msg: t }
+    setInboxSeen(nextSeen)
+    try { window.localStorage.setItem('ph_inbox_seen', JSON.stringify(nextSeen)) } catch {}
+    setInboxOpen(true)
+  }
+
+  
