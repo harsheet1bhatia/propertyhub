@@ -603,6 +603,7 @@ function StatusManager({ accent, statuses, views = {}, notices = [], replies = [
   const [openConv, setOpenConv] = useState(null)
   const [draft, setDraft] = useState('')
   const [replyBusy, setReplyBusy] = useState(false)
+  const [tab, setTab] = useState('status')
   const bg = color || accent || '#176b42'
 
   const convs = useMemo(() => {
@@ -651,6 +652,14 @@ function StatusManager({ accent, statuses, views = {}, notices = [], replies = [
         <span className="count">{statuses.length} live</span>
       </div>
 
+      <div className="status-tabs">
+        <button type="button" className={tab === 'status' ? 'on' : ''} onClick={() => setTab('status')}>🖼 Status ({statuses.length})</button>
+        <button type="button" className={tab === 'messages' ? 'on' : ''} onClick={() => setTab('messages')}>💬 Messages{waiting ? <b>{waiting}</b> : null}</button>
+        <button type="button" className={tab === 'notify' ? 'on' : ''} onClick={() => setTab('notify')}>🔔 Send Notification</button>
+      </div>
+
+      {tab === 'status' && (
+      <>
       <form className="status-compose" onSubmit={submit}>
         <div className="status-mode">
           <button type="button" className={`unit-chip ${mode === 'text' ? 'on' : ''}`} onClick={() => setMode('text')}>✎ Text</button>
@@ -706,6 +715,11 @@ function StatusManager({ accent, statuses, views = {}, notices = [], replies = [
         })}
       </div>
 
+      </>
+      )}
+
+      {tab === 'messages' && (
+      <>
       <div className="status-block">
         <div className="section-heading"><div><h2>Messages</h2><p>Viewers reply on your status. {waiting ? waiting + ' waiting for your reply.' : 'Nothing waiting.'}</p></div>
           <button type="button" className="cancel-button" onClick={onRefresh}>↻ Refresh</button></div>
@@ -736,6 +750,11 @@ function StatusManager({ accent, statuses, views = {}, notices = [], replies = [
         ))}
       </div>
 
+      </>
+      )}
+
+      {tab === 'notify' && (
+      <>
       <div className="status-block">
         <div className="section-heading"><div><h2>Send notification</h2><p>Shows on the 🔔 bell of everyone who uses your link (new property, new rent, offers).</p></div></div>
         <form className="status-compose" onSubmit={sendNotice}>
@@ -752,9 +771,13 @@ function StatusManager({ accent, statuses, views = {}, notices = [], replies = [
           ))}
         </div>
       </div>
+      </>
+      )}
     </div>
   )
 }
+
+
 
 function UnitChips({ units, value, onChange }) {
   return (
@@ -2627,6 +2650,13 @@ const renamePropertyTour = async (tour, { propertyNumber, sector }) => {
     <ImagePreview images={previewMedia.images} initialIndex={previewMedia.index} onClose={() => setPreviewMedia(null)} />
   )
 
+  const waitingChats = (() => {
+    const last = new Map()
+    adminReplies.forEach(r => last.set(r.viewer_key, r))
+    let n = 0
+    last.forEach(r => { if (!r.from_admin) n++ })
+    return n
+  })()
   const statusCompany = isPublic ? companyInfo : (isSuperAdmin ? companies.find(c => c.id === activeCompanyId) : companyInfo)
   const statusViewer = statusView && liveStatuses.length > 0 && (
     <StatusViewer statuses={liveStatuses} startIndex={statusView.start} company={statusCompany} accent={statusCompany?.theme_color || '#b08d57'} onSeen={markSeen} onClose={() => setStatusView(null)} canReply={isPublic} messages={myMessages} onSend={sendMyMessage} />
@@ -2810,7 +2840,7 @@ const pagination = (
             className={`nav-item ${activeTab === item ? 'active' : ''}`}
             onClick={() => setActiveTab(item)}
           >
-            {item}
+            {item}{item === 'Status' && waitingChats > 0 && <b className="nav-badge">{waitingChats}</b>}
           </button>
         ))}
 
@@ -3178,7 +3208,7 @@ const pagination = (
         moreItems={[
           ...(canManageAdmins ? [{ label: 'Manage Admins', onClick: () => setActiveTab('Manage Admins') }, { label: 'Activity', onClick: () => setActiveTab('Activity') }] : []),
           ...(isSuperAdmin ? [{ label: 'Manage Companies', onClick: () => setActiveTab('Manage Companies') }] : []),
-          { label: 'Status', onClick: () => setActiveTab('Status') },
+          { label: 'Status' + (waitingChats ? ' (' + waitingChats + ')' : ''), onClick: () => setActiveTab('Status') },
           { label: 'Copy Public Link', onClick: sharePublicLink },
           { label: 'Logout', onClick: logout, danger: true }
         ]}

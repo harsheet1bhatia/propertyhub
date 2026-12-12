@@ -1262,3 +1262,11 @@ html { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
 .app .conv-head b { padding: 3px 10px; border-radius: 999px; background: var(--acc); color: var(--on-acc); font-size: 12px; }
 .app .conv-body { display: flex; flex-direction: column; gap: 8px; padding: 6px 14px 12px; }
 @media (max-width: 700px) { .inbox-sheet { height: 86vh; } .app .public-header-actions .inbox-bell { align-self: flex-start; } }
+
+
+/* ================= v16 ADDITIONS — Status tabs ================= */
+.app .status-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 22px; }
+.app .status-tabs button { position: relative; padding: 12px 18px; border: 1.5px solid var(--line-strong); border-radius: 14px; background: #fff; color: var(--ink); font-size: 14px; font-weight: 700; cursor: pointer; }
+.app .status-tabs button.on { background: var(--acc); border-color: var(--acc); color: var(--on-acc); }
+.app .status-tabs button b, .app .nav-badge { display: inline-grid; place-items: center; min-width: 20px; height: 20px; margin-left: 8px; padding: 0 6px; border-radius: 999px; background: #e11d48; color: #fff; font-size: 11px; font-weight: 800; }
+.app .status-block { margin-top: 6px; padding-top: 0; border-top: 0; }
