@@ -1,0 +1,68 @@
+const uploadChatPhoto = async (file) => {
+    if (!file) return null
+    if (!(file.type || '').startsWith('image/')) throw new Error('Only photos can be sent.')
+    if (file.size > 10 * 1024 * 1024) throw new Error('Photo is too big (max 10 MB).')
+    return uploadToCloudinary(file)
+  }
+
+  const adminSendReply = async (conv, message, file = null) => {
+    if (!isAdmin || !activeCompanyId) return false
+    try {
+      const image_url = await uploadChatPhoto(file)
+      const { data, error } = await supabase.from('company_status_replies').insert({
+        company_id: activeCompanyId, status_id: conv.statusId || null, status_label: conv.statusLabel || null,
+        viewer_key: conv.viewerKey, viewer_name: conv.viewerName || null, from_admin: true, message: message || '', image_url
+      }).select('*').single()
+      if (error) throw error
+      setAdminReplies(prev => [...prev, data])
+      return true
+    } catch (error) {
+      alert('Could not send reply: ' + error.message)
+      return false
+    }
+  }
+
+  // admin opened a chat: the viewer's messages become "seen" and the unread badge goes away
+  const markAdminRead = async (viewerKey) => {
+    if (!isAdmin || !activeCompanyId) return
+    const nowIso = new Date().toISOString()
+    setAdminReplies(prev => prev.map(r => (r.viewer_key === viewerKey && !r.from_admin && !r.read_at) ? { ...r, read_at: nowIso } : r))
+    await supabase.from('company_status_replies').update({ read_at: nowIso })
+      .eq('company_id', activeCompanyId).eq('viewer_key', viewerKey).eq('from_admin', false).is('read_at', null)
+  }
+
+  const editNotice = async (notice, { title, body }) => {
+    if (!isAdmin) return false
+    const { data, error } = await supabase.from('company_notices')
+      .update({ title, body: body || null, edited_at: new Date().toISOString() }).eq('id', notice.id).select('*').single()
+    if (error) { alert('Could not edit notification: ' + error.message); return false }
+    setNotices(prev => prev.map(n => n.id === notice.id ? data : n))
+    announceChange(liveSlug)
+    return true
+  }
+
+  const sendMyMessage = async (message, statusId = null, file = null) => {
+    try {
+      const image_url = await uploadChatPhoto(file)
+      const { error } = await supabase.rpc('send_status_reply', {
+        p_company_slug: companySlug, p_status_id: statusId, p_viewer_key: getViewerKey(),
+        p_viewer_name: brokerDisplayName.trim(), p_message: message || '', p_image_url: image_url
+      })
+      if (error) throw error
+      const res = await supabase.rpc('get_my_status_messages', { p_company_slug: companySlug, p_viewer_key: getViewerKey() })
+      if (!res.error) setMyMessages(res.data || [])
+      return true
+    } catch (error) {
+      alert('Could not send: ' + error.message)
+      return false
+    }
+  }
+
+  // viewer opened the chat: company messages become "seen" (blue tick for the admin)
+  const markMyRead = async () => {
+    const nowIso = new Date().toISOString()
+    setMyMessages(prev => prev.map(m => (m.from_admin && !m.read_at) ? { ...m, read_at: nowIso } : m))
+    await supabase.rpc('mark_my_messages_read', { p_company_slug: companySlug, p_viewer_key: getViewerKey() })
+  }
+
+  

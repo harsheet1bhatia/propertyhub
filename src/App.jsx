@@ -396,7 +396,7 @@ function StatusLogo({ companyInfo, statuses, seen, onOpen }) {
   )
 }
 
-function StatusViewer({ statuses, startIndex = 0, company, accent, onSeen, onClose, canReply, messages = [], onSend }) {
+function StatusViewer({ statuses, startIndex = 0, company, accent, onSeen, onClose, canReply, messages = [], onSend, onMarkRead }) {
   const [index, setIndex] = useState(Math.min(Math.max(0, startIndex), Math.max(0, statuses.length - 1)))
   const [held, setHeld] = useState(false)
   const [typing, setTyping] = useState(false)
@@ -415,6 +415,10 @@ function StatusViewer({ statuses, startIndex = 0, company, accent, onSeen, onClo
   const halted = held || typing || dragging
 
   useEffect(() => { if (current) onSeen?.(current.id); setVideoDur(0) }, [current?.id])
+  useEffect(() => {
+    if (!canReply || !current) return
+    if (messages.some(m => m.status_id === current.id && m.from_admin && !m.read_at)) onMarkRead?.()
+  }, [current?.id, messages.length])
 
   // the video plays / pauses together with the progress bar
   useEffect(() => {
@@ -513,7 +517,7 @@ function StatusViewer({ statuses, startIndex = 0, company, accent, onSeen, onClo
         <>
           {thread.length > 0 && (
             <div className="status-thread">
-              {thread.map(m => <p key={m.id} className={m.from_admin ? 'them' : 'me'}>{m.message}</p>)}
+              {thread.map(m => <p key={m.id} className={m.from_admin ? 'them' : 'me'}>{m.image_url && <MsgImage url={m.image_url} />}{m.message}{!m.from_admin && <MsgTick read={!!m.read_at} />}</p>)}
             </div>
           )}
           <form className="status-reply" onSubmit={submit}>
@@ -526,22 +530,40 @@ function StatusViewer({ statuses, startIndex = 0, company, accent, onSeen, onClo
   )
 }
 
-// Viewer app: notices from the company + chat with the company
-function InboxPanel({ company, notices, messages, onSend, onClose }) {
+function MsgTick({ read }) {
+  return <span className={`tick ${read ? 'seen' : ''}`}>{read ? '✓✓' : '✓'}</span>
+}
+function MsgImage({ url }) {
+  return <a href={url} target="_blank" rel="noreferrer"><img className="msg-photo" src={thumb(url, 500)} alt="Photo" loading="lazy" /></a>
+}
+
+// Viewer app: notices from the company + chat with the company (one photo per message)
+function InboxPanel({ company, notices, messages, onSend, onMarkRead, onClose }) {
   const [tab, setTab] = useState(notices.length || !messages.length ? 'notices' : 'messages')
   const [text, setText] = useState('')
+  const [file, setFile] = useState(null)
+  const [fileKey, setFileKey] = useState(0)
   const [sending, setSending] = useState(false)
   const endRef = useRef(null)
+  const unreadFromCompany = messages.some(m => m.from_admin && !m.read_at)
+  useEffect(() => { if (tab === 'messages' && unreadFromCompany) onMarkRead?.() }, [tab, messages.length])
   useEffect(() => { if (tab === 'messages' && endRef.current && endRef.current.scrollIntoView) endRef.current.scrollIntoView({ block: 'end' }) }, [tab, messages.length])
   const when = (iso) => new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
+  const pick = (e) => {
+    const f = e.target.files && e.target.files[0]
+    if (!f) return
+    if (!(f.type || '').startsWith('image/')) { alert('Please choose a photo.'); setFileKey(k => k + 1); return }
+    if (f.size > 10 * 1024 * 1024) { alert('Photo is too big (max 10 MB).'); setFileKey(k => k + 1); return }
+    setFile(f)
+  }
   const submit = async (e) => {
     e.preventDefault()
     const msg = text.trim()
-    if (!msg || sending) return
+    if ((!msg && !file) || sending) return
     setSending(true)
-    const ok = await onSend(msg, null)
+    const ok = await onSend(msg, null, file)
     setSending(false)
-    if (ok) setText('')
+    if (ok) { setText(''); setFile(null); setFileKey(k => k + 1) }
   }
   return (
     <div className="inbox-overlay" onClick={onClose}>
@@ -561,7 +583,7 @@ function InboxPanel({ company, notices, messages, onSend, onClose }) {
               <article className="inbox-notice" key={n.id}>
                 <strong>{n.title}</strong>
                 {n.body && <p>{n.body}</p>}
-                <small>{when(n.created_at)}</small>
+                <small>{when(n.created_at)}{n.edited_at ? ' · edited' : ''}</small>
               </article>
             ))}
           </div>
@@ -572,15 +594,18 @@ function InboxPanel({ company, notices, messages, onSend, onClose }) {
               {messages.map(m => (
                 <div key={m.id} className={`inbox-bubble ${m.from_admin ? 'them' : 'me'}`}>
                   {m.status_label && m.status_label !== 'Chat' && <small>on: {m.status_label}</small>}
-                  <p>{m.message}</p>
-                  <small>{when(m.created_at)}</small>
+                  {m.image_url && <MsgImage url={m.image_url} />}
+                  {m.message && <p>{m.message}</p>}
+                  <small>{when(m.created_at)}{!m.from_admin && <MsgTick read={!!m.read_at} />}</small>
                 </div>
               ))}
               <div ref={endRef} />
             </div>
+            {file && <div className="attach-chip">📷 {file.name}<button type="button" onClick={() => { setFile(null); setFileKey(k => k + 1) }}>×</button></div>}
             <form className="inbox-form" onSubmit={submit}>
+              <label className="attach-btn" title="Attach one photo">📎<input key={fileKey} type="file" accept="image/*" hidden onChange={pick} /></label>
               <input value={text} maxLength={500} placeholder="Write a message…" onChange={e => setText(e.target.value)} />
-              <button type="submit" disabled={sending || !text.trim()}>{sending ? '…' : 'Send'}</button>
+              <button type="submit" disabled={sending || (!text.trim() && !file)}>{sending ? '…' : 'Send'}</button>
             </form>
           </>
         )}
@@ -589,8 +614,8 @@ function InboxPanel({ company, notices, messages, onSend, onClose }) {
   )
 }
 
-// Admin: post status (text / photos / videos), see viewers, send notices, chat with viewers
-function StatusManager({ accent, statuses, views = {}, notices = [], replies = [], posting, onPost, onDelete, onPreview, onSendNotice, onDeleteNotice, onAdminReply, onRefresh }) {
+// Admin: post status (text / photos / videos), see viewers, send & edit notices, chat with viewers
+function StatusManager({ accent, statuses, views = {}, notices = [], replies = [], posting, onPost, onDelete, onPreview, onSendNotice, onDeleteNotice, onEditNotice, onAdminReply, onMarkRead, onRefresh }) {
   const [mode, setMode] = useState('text')
   const [text, setText] = useState('')
   const [color, setColor] = useState('')
@@ -604,6 +629,11 @@ function StatusManager({ accent, statuses, views = {}, notices = [], replies = [
   const [draft, setDraft] = useState('')
   const [replyBusy, setReplyBusy] = useState(false)
   const [tab, setTab] = useState('status')
+  const [draftFile, setDraftFile] = useState(null)
+  const [fileKey2, setFileKey2] = useState(0)
+  const [editId, setEditId] = useState(null)
+  const [editTitle, setEditTitle] = useState('')
+  const [editBody, setEditBody] = useState('')
   const bg = color || accent || '#176b42'
 
   const convs = useMemo(() => {
@@ -616,10 +646,10 @@ function StatusManager({ accent, statuses, views = {}, notices = [], replies = [
     })
     return [...map.values()]
       .map(c => ({ ...c, last: c.msgs[c.msgs.length - 1] }))
-      .map(c => ({ ...c, needsReply: !c.last.from_admin }))
+      .map(c => ({ ...c, unread: c.msgs.filter(x => !x.from_admin && !x.read_at).length }))
       .sort((a, b) => new Date(b.last.created_at) - new Date(a.last.created_at))
   }, [replies])
-  const waiting = convs.filter(c => c.needsReply).length
+  const waiting = replies.filter(r => !r.from_admin && !r.read_at).length
 
   const submit = async (e) => {
     e.preventDefault()
@@ -638,11 +668,11 @@ function StatusManager({ accent, statuses, views = {}, notices = [], replies = [
   }
   const sendReply = async (conv) => {
     const msg = draft.trim()
-    if (!msg || replyBusy) return
+    if ((!msg && !draftFile) || replyBusy) return
     setReplyBusy(true)
-    const ok = await onAdminReply({ viewerKey: conv.viewerKey, viewerName: conv.viewerName, statusId: conv.last.status_id, statusLabel: conv.last.status_label }, msg)
+    const ok = await onAdminReply({ viewerKey: conv.viewerKey, viewerName: conv.viewerName, statusId: conv.last.status_id, statusLabel: conv.last.status_label }, msg, draftFile)
     setReplyBusy(false)
-    if (ok) setDraft('')
+    if (ok) { setDraft(''); setDraftFile(null); setFileKey2(k => k + 1) }
   }
 
   return (
@@ -721,28 +751,31 @@ function StatusManager({ accent, statuses, views = {}, notices = [], replies = [
       {tab === 'messages' && (
       <>
       <div className="status-block">
-        <div className="section-heading"><div><h2>Messages</h2><p>Viewers reply on your status. {waiting ? waiting + ' waiting for your reply.' : 'Nothing waiting.'}</p></div>
+        <div className="section-heading"><div><h2>Messages</h2><p>Viewers reply on your status. {waiting ? waiting + ' unread message(s).' : 'No unread messages.'}</p></div>
           <button type="button" className="cancel-button" onClick={onRefresh}>↻ Refresh</button></div>
         {!convs.length && <div className="tour-empty-state">No messages yet.</div>}
         {convs.map(c => (
-          <div className={`conv ${c.needsReply ? 'needs' : ''}`} key={c.viewerKey}>
-            <button type="button" className="conv-head" onClick={() => { setOpenConv(openConv === c.viewerKey ? null : c.viewerKey); setDraft('') }}>
+          <div className={`conv ${c.unread ? 'needs' : ''}`} key={c.viewerKey}>
+            <button type="button" className="conv-head" onClick={() => { const opening = openConv !== c.viewerKey; setOpenConv(opening ? c.viewerKey : null); setDraft(''); setDraftFile(null); if (opening && c.unread) onMarkRead(c.viewerKey) }}>
               <strong>{c.viewerName || 'Guest'}</strong>
               <span>{c.last.message.length > 50 ? c.last.message.slice(0, 50) + '…' : c.last.message}</span>
-              {c.needsReply && <b>Reply</b>}
+              {c.unread > 0 && <b>{c.unread}</b>}
             </button>
             {openConv === c.viewerKey && (
               <div className="conv-body">
                 {c.msgs.map(m => (
                   <div key={m.id} className={`inbox-bubble ${m.from_admin ? 'me' : 'them'}`}>
                     {m.status_label && m.status_label !== 'Chat' && <small>on: {m.status_label}</small>}
-                    <p>{m.message}</p>
-                    <small>{statusAgo(m.created_at)}</small>
+                    {m.image_url && <MsgImage url={m.image_url} />}
+                    {m.message && <p>{m.message}</p>}
+                    <small>{statusAgo(m.created_at)}{m.from_admin && <MsgTick read={!!m.read_at} />}</small>
                   </div>
                 ))}
+                {draftFile && <div className="attach-chip">📷 {draftFile.name}<button type="button" onClick={() => { setDraftFile(null); setFileKey2(k => k + 1) }}>×</button></div>}
                 <div className="inbox-form">
+                  <label className="attach-btn" title="Attach one photo">📎<input key={fileKey2} type="file" accept="image/*" hidden onChange={e => { const f = e.target.files && e.target.files[0]; if (f && (f.type || '').startsWith('image/') && f.size <= 10 * 1024 * 1024) setDraftFile(f); else if (f) { alert('Choose a photo up to 10 MB.'); setFileKey2(k => k + 1) } }} /></label>
                   <input value={draft} maxLength={500} placeholder="Write a reply…" onChange={e => setDraft(e.target.value)} />
-                  <button type="button" disabled={replyBusy || !draft.trim()} onClick={() => sendReply(c)}>{replyBusy ? '…' : 'Send'}</button>
+                  <button type="button" disabled={replyBusy || (!draft.trim() && !draftFile)} onClick={() => sendReply(c)}>{replyBusy ? '…' : 'Send'}</button>
                 </div>
               </div>
             )}
@@ -763,9 +796,23 @@ function StatusManager({ accent, statuses, views = {}, notices = [], replies = [
           <button className="add-button" type="submit" disabled={noticeBusy}>{noticeBusy ? 'Sending…' : 'Send Notification'}</button>
         </form>
         <div className="status-list">
-          {notices.map(n => (
+          {notices.map(n => editId === n.id ? (
             <div className="status-row" key={n.id}>
-              <div className="status-row-text"><strong>{n.title}</strong>{n.body && <small>{n.body}</small>}<small>{statusAgo(n.created_at)}</small></div>
+              <div className="status-row-text" style={{ flex: '1 1 100%' }}>
+                <input value={editTitle} maxLength={80} onChange={e => setEditTitle(e.target.value)} />
+                <textarea rows="2" maxLength={300} value={editBody} onChange={e => setEditBody(e.target.value)} />
+              </div>
+              <button type="button" className="add-button" onClick={async () => {
+                if (!editTitle.trim()) return alert('Title cannot be empty.')
+                const ok = await onEditNotice(n, { title: editTitle.trim(), body: editBody.trim() })
+                if (ok) setEditId(null)
+              }}>Save</button>
+              <button type="button" className="cancel-button" onClick={() => setEditId(null)}>Cancel</button>
+            </div>
+          ) : (
+            <div className="status-row" key={n.id}>
+              <div className="status-row-text"><strong>{n.title}</strong>{n.body && <small>{n.body}</small>}<small>{statusAgo(n.created_at)}{n.edited_at ? ' · edited' : ''}</small></div>
+              <button type="button" className="cancel-button" onClick={() => { setEditId(n.id); setEditTitle(n.title); setEditBody(n.body || '') }}>Edit</button>
               <button type="button" className="cancel-button danger-button" onClick={() => onDeleteNotice(n)}>Delete</button>
             </div>
           ))}
@@ -776,8 +823,6 @@ function StatusManager({ accent, statuses, views = {}, notices = [], replies = [
     </div>
   )
 }
-
-
 
 function UnitChips({ units, value, onChange }) {
   return (
@@ -1773,7 +1818,7 @@ function App() {
     setStatusView({ start: first === -1 ? 0 : first })
   }
   const unreadNotices = notices.filter(n => new Date(n.created_at).getTime() > (inboxSeen.notice || 0)).length
-  const unreadMessages = myMessages.filter(m => m.from_admin && new Date(m.created_at).getTime() > (inboxSeen.msg || 0)).length
+  const unreadMessages = myMessages.filter(m => m.from_admin && !m.read_at).length
   const inboxCount = unreadNotices + unreadMessages
   const openInbox = () => {
     const t = Date.now()
@@ -2591,26 +2636,71 @@ function App() {
     announceChange(liveSlug)
   }
 
-  const adminSendReply = async (conv, message) => {
+  const uploadChatPhoto = async (file) => {
+    if (!file) return null
+    if (!(file.type || '').startsWith('image/')) throw new Error('Only photos can be sent.')
+    if (file.size > 10 * 1024 * 1024) throw new Error('Photo is too big (max 10 MB).')
+    return uploadToCloudinary(file)
+  }
+
+  const adminSendReply = async (conv, message, file = null) => {
     if (!isAdmin || !activeCompanyId) return false
-    const { data, error } = await supabase.from('company_status_replies').insert({
-      company_id: activeCompanyId, status_id: conv.statusId || null, status_label: conv.statusLabel || null,
-      viewer_key: conv.viewerKey, viewer_name: conv.viewerName || null, from_admin: true, message
-    }).select('*').single()
-    if (error) { alert('Could not send reply: ' + error.message); return false }
-    setAdminReplies(prev => [...prev, data])
+    try {
+      const image_url = await uploadChatPhoto(file)
+      const { data, error } = await supabase.from('company_status_replies').insert({
+        company_id: activeCompanyId, status_id: conv.statusId || null, status_label: conv.statusLabel || null,
+        viewer_key: conv.viewerKey, viewer_name: conv.viewerName || null, from_admin: true, message: message || '', image_url
+      }).select('*').single()
+      if (error) throw error
+      setAdminReplies(prev => [...prev, data])
+      return true
+    } catch (error) {
+      alert('Could not send reply: ' + error.message)
+      return false
+    }
+  }
+
+  // admin opened a chat: the viewer's messages become "seen" and the unread badge goes away
+  const markAdminRead = async (viewerKey) => {
+    if (!isAdmin || !activeCompanyId) return
+    const nowIso = new Date().toISOString()
+    setAdminReplies(prev => prev.map(r => (r.viewer_key === viewerKey && !r.from_admin && !r.read_at) ? { ...r, read_at: nowIso } : r))
+    await supabase.from('company_status_replies').update({ read_at: nowIso })
+      .eq('company_id', activeCompanyId).eq('viewer_key', viewerKey).eq('from_admin', false).is('read_at', null)
+  }
+
+  const editNotice = async (notice, { title, body }) => {
+    if (!isAdmin) return false
+    const { data, error } = await supabase.from('company_notices')
+      .update({ title, body: body || null, edited_at: new Date().toISOString() }).eq('id', notice.id).select('*').single()
+    if (error) { alert('Could not edit notification: ' + error.message); return false }
+    setNotices(prev => prev.map(n => n.id === notice.id ? data : n))
+    announceChange(liveSlug)
     return true
   }
 
-  const sendMyMessage = async (message, statusId = null) => {
-    const { error } = await supabase.rpc('send_status_reply', {
-      p_company_slug: companySlug, p_status_id: statusId, p_viewer_key: getViewerKey(),
-      p_viewer_name: brokerDisplayName.trim(), p_message: message
-    })
-    if (error) { alert('Could not send: ' + error.message); return false }
-    const res = await supabase.rpc('get_my_status_messages', { p_company_slug: companySlug, p_viewer_key: getViewerKey() })
-    if (!res.error) setMyMessages(res.data || [])
-    return true
+  const sendMyMessage = async (message, statusId = null, file = null) => {
+    try {
+      const image_url = await uploadChatPhoto(file)
+      const { error } = await supabase.rpc('send_status_reply', {
+        p_company_slug: companySlug, p_status_id: statusId, p_viewer_key: getViewerKey(),
+        p_viewer_name: brokerDisplayName.trim(), p_message: message || '', p_image_url: image_url
+      })
+      if (error) throw error
+      const res = await supabase.rpc('get_my_status_messages', { p_company_slug: companySlug, p_viewer_key: getViewerKey() })
+      if (!res.error) setMyMessages(res.data || [])
+      return true
+    } catch (error) {
+      alert('Could not send: ' + error.message)
+      return false
+    }
+  }
+
+  // viewer opened the chat: company messages become "seen" (blue tick for the admin)
+  const markMyRead = async () => {
+    const nowIso = new Date().toISOString()
+    setMyMessages(prev => prev.map(m => (m.from_admin && !m.read_at) ? { ...m, read_at: nowIso } : m))
+    await supabase.rpc('mark_my_messages_read', { p_company_slug: companySlug, p_viewer_key: getViewerKey() })
   }
 
   
@@ -2650,19 +2740,13 @@ const renamePropertyTour = async (tour, { propertyNumber, sector }) => {
     <ImagePreview images={previewMedia.images} initialIndex={previewMedia.index} onClose={() => setPreviewMedia(null)} />
   )
 
-  const waitingChats = (() => {
-    const last = new Map()
-    adminReplies.forEach(r => last.set(r.viewer_key, r))
-    let n = 0
-    last.forEach(r => { if (!r.from_admin) n++ })
-    return n
-  })()
+  const waitingChats = adminReplies.filter(r => !r.from_admin && !r.read_at).length
   const statusCompany = isPublic ? companyInfo : (isSuperAdmin ? companies.find(c => c.id === activeCompanyId) : companyInfo)
   const statusViewer = statusView && liveStatuses.length > 0 && (
-    <StatusViewer statuses={liveStatuses} startIndex={statusView.start} company={statusCompany} accent={statusCompany?.theme_color || '#b08d57'} onSeen={markSeen} onClose={() => setStatusView(null)} canReply={isPublic} messages={myMessages} onSend={sendMyMessage} />
+    <StatusViewer statuses={liveStatuses} startIndex={statusView.start} company={statusCompany} accent={statusCompany?.theme_color || '#b08d57'} onSeen={markSeen} onClose={() => setStatusView(null)} canReply={isPublic} messages={myMessages} onSend={sendMyMessage} onMarkRead={markMyRead} />
   )
   const inboxPanel = isPublic && inboxOpen && (
-    <InboxPanel company={statusCompany} notices={notices} messages={myMessages} onSend={sendMyMessage} onClose={() => setInboxOpen(false)} />
+    <InboxPanel company={statusCompany} notices={notices} messages={myMessages} onSend={sendMyMessage} onMarkRead={markMyRead} onClose={() => setInboxOpen(false)} />
   )
 
   
@@ -2868,7 +2952,7 @@ const pagination = (
 
         <section className="content">
           {activeTab === 'Status' ? (
-            <StatusManager accent={statusCompany?.theme_color || '#176b42'} statuses={liveStatuses} views={statusViews} notices={notices} replies={adminReplies} posting={statusPosting} onPost={postStatus} onDelete={deleteStatus} onPreview={(i) => setStatusView({ start: i })} onSendNotice={sendNotice} onDeleteNotice={deleteNotice} onAdminReply={adminSendReply} onRefresh={() => setRefreshTick(t => t + 1)} />
+            <StatusManager accent={statusCompany?.theme_color || '#176b42'} statuses={liveStatuses} views={statusViews} notices={notices} replies={adminReplies} posting={statusPosting} onPost={postStatus} onDelete={deleteStatus} onPreview={(i) => setStatusView({ start: i })} onSendNotice={sendNotice} onDeleteNotice={deleteNotice} onEditNotice={editNotice} onAdminReply={adminSendReply} onMarkRead={markAdminRead} onRefresh={() => setRefreshTick(t => t + 1)} />
           ) : activeTab === 'Property Tours' ? (
             <PropertyToursPanel tours={propertyTours} isAdmin={isAdmin} onUpload={uploadPropertyTour} onDelete={deletePropertyTour} onRename={renamePropertyTour} onEditVideos={editTourVideos} uploading={tourUploading} />
           ) : activeTab === 'Manage Companies' && isSuperAdmin ? (
