@@ -8,11 +8,11 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 
 const isVid = (url) => /video\/upload/i.test(url) || /\.(mp4|mov|webm)(\?|$)/i.test(url)
 const cld = (url) => /res\.cloudinary\.com/.test(url || '') && /\/upload\//.test(url || '') && !/\/upload\/(?!v\d)[^/]+\//.test(url)
-const size = (url, w) => (cld(url) && !isVid(url)) ? url.replace('/upload/', `/upload/f_auto,q_auto,w_${w}/`) : url
+const size = (url, w) => (cld(url) && !isVid(url)) ? url.replace('/upload/', `/upload/f_auto,q_auto:eco,w_${w}/`) : url
 
 export function videoPoster(url) {
   if (!url || !isVid(url) || !cld(url)) return null
-  return url.replace('/upload/', '/upload/so_0,f_jpg,q_auto,w_700/').replace(/\.[a-z0-9]+(\?.*)?$/i, '.jpg')
+  return url.replace('/upload/', '/upload/so_0,f_jpg,q_auto:eco,w_700/').replace(/\.[a-z0-9]+(\?.*)?$/i, '.jpg')
 }
 
 function Slide({ item, active, onBlank }) {
@@ -24,8 +24,8 @@ function Slide({ item, active, onBlank }) {
       {vid
         ? (active
           ? <video key={item.url} src={item.url} poster={poster || undefined} controls autoPlay playsInline preload="auto" />
-          : <div className="pv-poster">{poster && <img src={poster} alt="" draggable={false} />}<span className="pv-play">▶</span></div>)
-        : <img src={size(item.url, 1200)} alt="" draggable={false} decoding="async" />}
+          : <div className="pv-poster">{poster && <img loading="lazy" src={poster} alt="" draggable={false} />}<span className="pv-play">▶</span></div>)
+        : <img loading="lazy" src={size(item.url, 1000)} alt="" draggable={false} decoding="async" />}
     </div>
   )
 }
@@ -55,7 +55,7 @@ export default function ImagePreview({ images, initialIndex = 0, onClose }) {
   useEffect(() => {
     ;[1, -1, 2, -2].forEach(k => {
       const it = images[wrap(index + k)]
-      if (it && !isVid(it.url)) { const im = new Image(); im.src = size(it.url, 1200) }
+      if (it && !isVid(it.url)) { const im = new Image(); im.src = size(it.url, 1000) }
     })
   }, [index, images, wrap])
 

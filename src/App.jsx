@@ -46,7 +46,7 @@ function thumb(url, width = 600) {
   if (!url || isVideo(url)) return url
   if (!/res\.cloudinary\.com/.test(url) || !/\/upload\//.test(url)) return url
   if (/\/upload\/(?!v\d)[^/]+\//.test(url)) return url // already transformed
-  return url.replace('/upload/', `/upload/f_auto,q_auto,w_${width}/`)
+  return url.replace('/upload/', `/upload/f_auto,q_auto:eco,w_${width}/`)
 }
 
 function formatRent(rent) {
@@ -372,7 +372,7 @@ function getViewerKey() {
 function StatusLogo({ companyInfo, statuses, seen, onOpen }) {
   const accent = companyInfo?.theme_color || '#b08d57'
   const logo = companyInfo?.logo_url
-    ? <img src={companyInfo.logo_url} alt="Company logo" />
+    ? <img loading="lazy" src={companyInfo.logo_url} alt="Company logo" />
     : <span className="public-brand-monogram">{(companyInfo?.name || 'P').slice(0, 1)}</span>
   const n = statuses.length
   if (!n) return logo
@@ -495,7 +495,7 @@ function StatusViewer({ statuses, startIndex = 0, company, accent, onSeen, onClo
         ))}
       </div>
       <div className="status-head">
-        {company?.logo_url ? <img src={company.logo_url} alt="" /> : <span className="status-head-mono">{(company?.name || 'P').slice(0, 1)}</span>}
+        {company?.logo_url ? <img loading="lazy" src={company.logo_url} alt="" /> : <span className="status-head-mono">{(company?.name || 'P').slice(0, 1)}</span>}
         <div><strong>{company?.name || 'Status'}</strong><small>{statusAgo(current.created_at)}</small></div>
         {isVid && <button type="button" className="status-close" onClick={() => setMuted(m => !m)} aria-label="Sound">{muted ? '🔇' : '🔊'}</button>}
         <button type="button" className="status-close" onClick={onClose} aria-label="Close">×</button>
@@ -507,7 +507,7 @@ function StatusViewer({ statuses, startIndex = 0, company, accent, onSeen, onClo
             {isVid
               ? <video key={current.id} ref={videoRef} src={current.image_url} playsInline autoPlay muted={muted} preload="auto"
                 onLoadedMetadata={e => setVideoDur(e.currentTarget.duration || 0)} onEnded={next} />
-              : <img src={thumb(current.image_url, 1080)} alt="Status" draggable={false} />}
+              : <img loading="lazy" src={thumb(current.image_url, 1080)} alt="Status" draggable={false} />}
             {current.text_content && <p className="status-caption">{current.text_content}</p>}
           </>}
         <button type="button" className="status-tap status-tap-left" onClick={tap(prev)} aria-label="Previous" />
@@ -726,7 +726,7 @@ function StatusManager({ accent, statuses, views = {}, notices = [], replies = [
               {s.kind === 'text'
                 ? <span className="status-swatch" style={{ background: s.bg_color || accent }}>Aa</span>
                 : (vid && !poster) ? <span className="status-swatch" style={{ background: '#111' }}>▶</span>
-                  : <img src={vid ? poster : thumb(s.image_url, 160)} alt="" />}
+                  : <img loading="lazy" src={vid ? poster : thumb(s.image_url, 160)} alt="" />}
               <div className="status-row-text">
                 <strong>{s.text_content ? (s.text_content.length > 60 ? s.text_content.slice(0, 60) + '…' : s.text_content) : (vid ? 'Video status' : 'Photo status')}</strong>
                 <small>Posted {statusAgo(s.created_at)} · disappears in {Math.max(1, Math.ceil((new Date(s.expires_at).getTime() - Date.now()) / 3600000))} hr</small>
@@ -999,7 +999,7 @@ function ClientShareCollection({ properties: allProperties }) {
             {showFolderOverview ? (
               <div className="folder-grid">{folders.map(folder => { const cover = folder.items.find(item => !isVideo(item.url)); return <button key={folder.id} className="folder-card" onClick={() => setOpenFolder(folder.id)}><span className="folder-cover">{cover ? <img src={thumb(cover.url, 420)} alt={folder.title} loading="lazy" /> : <span className="folder-icon">🎬</span>}<b>{folder.items.length}</b></span><span className="folder-name">{folder.title}</span><small>{folder.items.length} files</small></button> })}</div>
             ) : (
-              <div className="client-share-media-view">{visibleMedia.map((item, index) => <div className="client-share-media-item" key={`${item.url}-${index}`}>{isVideo(item.url) ? <video src={item.url} controls playsInline preload="metadata" /> : <button type="button" className="client-share-photo-button" onClick={() => setPreview({ images: photoList.map(p => ({ url: p.url, label: p.label, folder: p.folder })), index: Math.max(0, photoList.findIndex(p => p.url === item.url)) })} aria-label={`Open photo ${index + 1} full screen`}><img src={thumb(item.url, 900)} alt={`Property photo ${index + 1}`} loading="lazy" /></button>}{item.label && <small>{item.label}</small>}</div>)}{!visibleMedia.length && <p className="client-share-no-media">Photos and videos are not available.</p>}</div>
+              <div className="client-share-media-view">{visibleMedia.map((item, index) => <div className="client-share-media-item" key={`${item.url}-${index}`}>{isVideo(item.url) ? <video src={item.url} controls playsInline preload="metadata" /> : <button type="button" className="client-share-photo-button" onClick={() => setPreview({ images: photoList.map(p => ({ url: p.url, label: p.label, folder: p.folder })), index: Math.max(0, photoList.findIndex(p => p.url === item.url)) })} aria-label={`Open photo ${index + 1} full screen`}><img src={thumb(item.url, 1000)} alt={`Property photo ${index + 1}`} loading="lazy" /></button>}{item.label && <small>{item.label}</small>}</div>)}{!visibleMedia.length && <p className="client-share-no-media">Photos and videos are not available.</p>}</div>
             )}
           </section>
         </div>
